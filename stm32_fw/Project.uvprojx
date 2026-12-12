@@ -336,7 +336,7 @@
               <MiscControls>--no-multibyte-chars</MiscControls>
               <Define>USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>.\Start;.\Library;.\User;.\System;.\Hardware</IncludePath>
+              <IncludePath>.\Start;.\Library;.\User;.\System;.\Hardware;.\RTE;.\ASW</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -830,15 +830,40 @@
               <FileType>5</FileType>
               <FilePath>.\User\stm32f10x_it.h</FilePath>
             </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>RTE</GroupName>
+          <Files>
             <File>
-              <FileName>PID.c</FileName>
+              <FileName>Rte_BalCtrl.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\User\PID.c</FilePath>
+              <FilePath>.\RTE\Rte_BalCtrl.c</FilePath>
             </File>
             <File>
-              <FileName>PID.h</FileName>
+              <FileName>Rte_BalCtrl.h</FileName>
               <FileType>5</FileType>
-              <FilePath>.\User\PID.h</FilePath>
+              <FilePath>.\RTE\Rte_BalCtrl.h</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>ASW</GroupName>
+          <Files>
+            <File>
+              <FileName>ASW_BalCtrl.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\ASW\ASW_BalCtrl.c</FilePath>
+            </File>
+            <File>
+              <FileName>ASW_BalCtrl_data.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\ASW\ASW_BalCtrl_data.c</FilePath>
+            </File>
+            <File>
+              <FileName>ASW_BalCtrl.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\ASW\ASW_BalCtrl.h</FilePath>
             </File>
           </Files>
         </Group>

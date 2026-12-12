@@ -1,4 +1,4 @@
-#include "stm32f10x.h"                  // Device header
+#include "stm32f10x.h"
 #include "Delay.h"
 #include "OLED.h"
 #include "LED.h"
@@ -9,68 +9,250 @@
 #include "Encoder.h"
 #include "Serial.h"
 #include "BlueSerial.h"
-#include "PID.h"
 #include "NRF24L01.h"
+#include "Rte_BalCtrl.h"
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
 
-int16_t AX, AY, AZ, GX, GY, GZ;
-uint8_t TimerErrorFlag;
-uint16_t TimerCount;
+/* ==================== BSW 极性与比例宏（SOP 第 1~2 步核对） ==================== */
+#define IMU_PITCH_SIGN       (+1.0f)   /* 车身前倾时 pitch/dtheta 必须为正 */
+#define IMU_YAW_SIGN         (+1.0f)   /* 俯视逆时针左转时 yaw_rate 必须为正 */
+#define ENC_DIR_L            (+1.0f)   /* 左轮向前滚时 enc_delta_l 必须为正 */
+#define ENC_DIR_R            (+1.0f)   /* 右轮向前滚时 enc_delta_r 必须为正 */
+#define MOTOR_DIR_L          (+1.0f)   /* duty_l > 0 时左轮必须朝车头前进方向转 */
+#define MOTOR_DIR_R          (+1.0f)   /* duty_r > 0 时右轮必须朝车头前进方向转 */
 
-float AngleAcc;
-float AngleGyro;
-float Angle;
+#define CTRL_TS_S            (0.005f)  /* 200 Hz */
+#define COMP_ALPHA           (0.005f)  /* 互补滤波时间常数 tau ≈ 1.0 s，抗加速干扰 */
+#define RAD_TO_DEG           (57.2957795f)
+#define DEG_TO_RAD           (0.0174532925f)
+#define RF_TIMEOUT_MS        (500U)
+#define REMOTE_V_MAX_MPS     (0.40f)
+#define REMOTE_YAW_MAX_RADS  (2.50f)
 
-uint8_t KeyNum, RunFlag;
+/* ==================== BSW 运行期状态（中断与主循环共享） ==================== */
+static volatile uint8_t  g_enable_cmd         = 0U;
+static volatile float    g_v_ref_mps          = 0.0f;
+static volatile float    g_yaw_rate_ref_rads  = 0.0f;
+static volatile float    g_theta_zero_off_rad = 0.0f;
+static volatile float    g_openloop_test_l    = 0.0f;
+static volatile float    g_openloop_test_r    = 0.0f;
 
-int16_t LeftPWM, RightPWM;
-int16_t AvePWM, DifPWM;
+static volatile uint16_t g_rf_idle_ms         = RF_TIMEOUT_MS;
+static volatile uint8_t  g_vofa_tick          = 0U;
+static volatile uint8_t  g_timer_err_flag     = 0U;
+static volatile uint16_t g_isr_time_us        = 0U;
 
-float LeftSpeed, RightSpeed;
-float AveSpeed, DifSpeed;
+static float s_gy_bias   = 0.0f;
+static float s_gz_bias   = 0.0f;
+static float s_pitch_rad = 0.0f;
 
-PID_t AnglePID = {
-	.Kp = 5,
-	.Ki = 0.1,
-	.Kd = 5,
-	
-	.OutMax = 100,
-	.OutMin = -100,
-	
-	.OutOffset = 3,
-	
-	.ErrorIntMax = 600,
-	.ErrorIntMin = -600,
-};
+static void BSW_CalibIMU_OnBoot(void)
+{
+	int16_t ax, ay, az, gx, gy, gz;
+	float sum_gy = 0.0f, sum_gz = 0.0f;
+	float sum_ax = 0.0f, sum_az = 0.0f;
+	uint16_t i;
 
-PID_t SpeedPID = {
-	.Kp = 2,
-	.Ki = 0.05,
-	.Kd = 0,
-	
-	.OutMax = 20,
-	.OutMin = -20,
-	
-	.ErrorIntMax = 150,
-	.ErrorIntMin = -150,
-};
+	OLED_Clear();
+	OLED_Printf(0, 16, OLED_8X16, "Calib IMU...");
+	OLED_Printf(0, 36, OLED_6X8,  "Keep robot still!");
+	OLED_Update();
 
-PID_t TurnPID = {
-	.Kp = 4,
-	.Ki = 3,
-	.Kd = 0,
-	
-	.OutMax = 50,
-	.OutMin = -50,
-	
-	.ErrorIntMax = 20,
-	.ErrorIntMin = -20,
-};
+	Delay_ms(200);
+	for (i = 0U; i < 100U; i++) {
+		MPU6050_GetData(&ax, &ay, &az, &gx, &gy, &gz);
+		sum_gy += (float)gy;
+		sum_gz += (float)gz;
+		sum_ax += (float)ax;
+		sum_az += (float)az;
+		Delay_ms(5);
+	}
+
+	s_gy_bias   = sum_gy * 0.01f;
+	s_gz_bias   = sum_gz * 0.01f;
+	s_pitch_rad = IMU_PITCH_SIGN * (-atan2f(sum_ax, sum_az));
+}
+
+static void BSW_ToggleEnable(void)
+{
+	if (g_enable_cmd == 0U) {
+		g_openloop_test_l = 0.0f;
+		g_openloop_test_r = 0.0f;
+		g_enable_cmd = 1U;
+	} else {
+		g_enable_cmd = 0U;
+	}
+}
+
+static void BSW_HandleKeys(void)
+{
+	uint8_t key = Key_GetNum();
+	if (key == 1U) {
+		BSW_ToggleEnable();
+	} else if (key == 2U) {
+		Rte_Set_TestPitchOnly(Rte_Get_TestPitchOnly() ? 0U : 1U);
+	} else if (key == 3U) {
+		g_theta_zero_off_rad += 0.2f * DEG_TO_RAD;
+	} else if (key == 4U) {
+		g_theta_zero_off_rad -= 0.2f * DEG_TO_RAD;
+	}
+}
+
+static void BSW_HandleNRF24L01(const Rte_BalCtrl_Out_t *out)
+{
+	if (NRF24L01_Receive() != 1U) {
+		return;
+	}
+
+	uint8_t mode = NRF24L01_RxPacket[0];
+	if (mode == 0x00U || mode == 0x01U) {
+		int8_t  lv   = (int8_t)NRF24L01_RxPacket[2];
+		int8_t  rh   = (int8_t)NRF24L01_RxPacket[3];
+		uint8_t key0 = NRF24L01_RxPacket[5];
+
+		g_rf_idle_ms        = 0U;
+		g_v_ref_mps         = ((float)lv * 0.01f) * REMOTE_V_MAX_MPS;
+		g_yaw_rate_ref_rads = -((float)rh * 0.01f) * REMOTE_YAW_MAX_RADS;
+
+		/* 兼容原厂出厂遥控器 (00-遥控器测试程序) 按键位掩码协议 */
+		if ((key0 & 0x04U) != 0U) {
+			BSW_ToggleEnable();
+		}
+		if ((key0 & 0x01U) != 0U) {
+			g_theta_zero_off_rad += 0.2f * DEG_TO_RAD;
+		}
+		if ((key0 & 0x02U) != 0U) {
+			g_theta_zero_off_rad -= 0.2f * DEG_TO_RAD;
+		}
+		if ((key0 & 0x08U) != 0U) {
+			Rte_Set_TestPitchOnly(Rte_Get_TestPitchOnly() ? 0U : 1U);
+		}
+
+		if (mode == 0x01U) {
+			NRF24L01_TxPacket[0] = 0x00U;
+			NRF24L01_TxPacket[1] = out->bal_state;
+			NRF24L01_TxPacket[2] = (uint8_t)(int8_t)(out->duty_l * 100.0f);
+			NRF24L01_TxPacket[3] = (uint8_t)(int8_t)(out->duty_r * 100.0f);
+			*(float *)&NRF24L01_TxPacket[4]  = out->dbg_theta_rad * RAD_TO_DEG;
+			*(float *)&NRF24L01_TxPacket[8]  = out->dbg_x_m;
+			*(float *)&NRF24L01_TxPacket[12] = out->dbg_dx_mps;
+			NRF24L01_Send();
+		}
+	}
+}
+
+static void BSW_HandleBluetooth(void)
+{
+	if (BlueSerial_RxFlag != 1U) {
+		return;
+	}
+
+	char *tag = strtok(BlueSerial_RxPacket, ",");
+	if (tag != 0) {
+		if (strcmp(tag, "slider") == 0) {
+			char *name = strtok(NULL, ",");
+			char *val  = strtok(NULL, ",");
+			if (name != 0 && val != 0) {
+				float fval = (float)atof(val);
+				Rte_BalCtrl_Cal_t cal;
+				Rte_Get_BalCtrl_Cal(&cal);
+
+				if (strcmp(name, "ThetaZero") == 0) {
+					g_theta_zero_off_rad = fval * DEG_TO_RAD;
+				} else if (strcmp(name, "Kx") == 0) {
+					cal.k_lqr[0] = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "Kdx") == 0) {
+					cal.k_lqr[1] = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "Kth") == 0) {
+					cal.k_lqr[2] = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "Kdth") == 0) {
+					cal.k_lqr[3] = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "DutyMax") == 0) {
+					if (fval < 0.0f) { fval = 0.0f; }
+					if (fval > 0.95f) { fval = 0.95f; }
+					cal.duty_max = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "Deadzone") == 0) {
+					if (fval < 0.0f) { fval = 0.0f; }
+					if (fval > 0.10f) { fval = 0.10f; }
+					cal.deadzone_duty = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "KpYaw") == 0) {
+					cal.kp_yaw = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "KdYaw") == 0) {
+					cal.kd_yaw = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "PitchOnly") == 0) {
+					Rte_Set_TestPitchOnly(fval > 0.5f ? 1U : 0U);
+				} else if (strcmp(name, "TestL") == 0 && g_enable_cmd == 0U) {
+					if (fval > 0.25f) { fval = 0.25f; }
+					if (fval < -0.25f) { fval = -0.25f; }
+					g_openloop_test_l = fval;
+				} else if (strcmp(name, "TestR") == 0 && g_enable_cmd == 0U) {
+					if (fval > 0.25f) { fval = 0.25f; }
+					if (fval < -0.25f) { fval = -0.25f; }
+					g_openloop_test_r = fval;
+				}
+			}
+		} else if (strcmp(tag, "joystick") == 0) {
+			(void)strtok(NULL, ",");
+			char *s_lv = strtok(NULL, ",");
+			char *s_rh = strtok(NULL, ",");
+			if (s_lv != 0 && s_rh != 0) {
+				g_rf_idle_ms        = 0U;
+				g_v_ref_mps         = ((float)atoi(s_lv) * 0.01f) * REMOTE_V_MAX_MPS;
+				g_yaw_rate_ref_rads = -((float)atoi(s_rh) * 0.01f) * REMOTE_YAW_MAX_RADS;
+			}
+		} else if (strcmp(tag, "key") == 0) {
+			char *name = strtok(NULL, ",");
+			char *act  = strtok(NULL, ",");
+			if (name != 0 && act != 0 && strcmp(act, "up") == 0) {
+				if (strcmp(name, "1") == 0) {
+					BSW_ToggleEnable();
+				}
+			}
+		}
+	}
+
+	BlueSerial_RxFlag = 0U;
+}
+
+static void BSW_UpdateOLED(const Rte_BalCtrl_Out_t *out)
+{
+	const char *st_str = "IDLE";
+	if (out->bal_state == RTE_BAL_STATE_BALANCING) {
+		st_str = "BAL ";
+	} else if (out->bal_state == RTE_BAL_STATE_FALLEN) {
+		st_str = "FALL";
+	}
+
+	OLED_Clear();
+	OLED_Printf(0,  0, OLED_6X8, "ST:%s  MD:%s", st_str, Rte_Get_TestPitchOnly() ? "PIT " : "FULL");
+	OLED_Printf(0, 10, OLED_6X8, "th:%+06.2f d:%+06.1f",
+		out->dbg_theta_rad * RAD_TO_DEG, out->dbg_dtheta_rads * RAD_TO_DEG);
+	OLED_Printf(0, 20, OLED_6X8, "x :%+06.3f v:%+06.2f",
+		out->dbg_x_m, out->dbg_dx_mps);
+	OLED_Printf(0, 30, OLED_6X8, "ex:%+06.3f y:%+06.1f",
+		out->dbg_ex_m, out->dbg_yaw_rad * RAD_TO_DEG);
+	OLED_Printf(0, 40, OLED_6X8, "DL:%+04.0f%%  DR:%+04.0f%%",
+		out->duty_l * 100.0f, out->duty_r * 100.0f);
+	OLED_Printf(0, 52, OLED_6X8, "z0:%+05.1f ISR:%3du E:%1d",
+		g_theta_zero_off_rad * RAD_TO_DEG, (unsigned int)g_isr_time_us, (int)g_timer_err_flag);
+	OLED_Update();
+}
 
 int main(void)
 {
+	Rte_BalCtrl_Out_t out_snap;
+	uint8_t oled_div = 0U;
+
 	OLED_Init();
 	MPU6050_Init();
 	BlueSerial_Init();
@@ -80,257 +262,126 @@ int main(void)
 	Encoder_Init();
 	Serial_Init();
 	NRF24L01_Init();
-	
+
+	Rte_BalCtrl_Init();
+	BSW_CalibIMU_OnBoot();
+	(void)Encoder_Get(1);
+	(void)Encoder_Get(2);
+
 	Timer_Init();
-	
-	while (1)
-	{
-		if (RunFlag) {LED_ON();} else {LED_OFF();}
-		
-		KeyNum = Key_GetNum();
-		if (KeyNum == 1)
-		{
-			if (RunFlag == 0)
-			{
-				PID_Init(&AnglePID);
-				PID_Init(&SpeedPID);
-				PID_Init(&TurnPID);
-				RunFlag = 1;
-			}
-			else
-			{
-				RunFlag = 0;
+
+	while (1) {
+		Rte_Read_BalCtrl_Out_Safe(&out_snap);
+
+		if (out_snap.motor_enable != 0U) {
+			LED_ON();
+		} else {
+			LED_OFF();
+		}
+
+		BSW_HandleKeys();
+		BSW_HandleNRF24L01(&out_snap);
+		BSW_HandleBluetooth();
+
+		/* VOFA+ FireWater 实时波形上报 (~50 Hz @ 115200 bps) */
+		if (g_vofa_tick != 0U) {
+			g_vofa_tick = 0U;
+			Serial_Printf("%.3f,%.2f,%.4f,%.3f,%.4f,%.3f,%.3f,%.3f,%.3f,%u\n",
+				out_snap.dbg_theta_rad * RAD_TO_DEG,
+				out_snap.dbg_dtheta_rads * RAD_TO_DEG,
+				out_snap.dbg_x_m,
+				out_snap.dbg_dx_mps,
+				out_snap.dbg_ex_m,
+				out_snap.dbg_u_bal_duty,
+				out_snap.dbg_u_yaw_duty,
+				out_snap.duty_l,
+				out_snap.duty_r,
+				(unsigned int)out_snap.bal_state);
+
+			oled_div++;
+			if (oled_div >= 5U) {
+				oled_div = 0U;
+				BSW_UpdateOLED(&out_snap);
 			}
 		}
-		
-		OLED_Clear();
-		OLED_Printf(0, 0, OLED_6X8, "  Angle");
-		OLED_Printf(0, 8, OLED_6X8, "P:%05.2f", AnglePID.Kp);
-		OLED_Printf(0, 16, OLED_6X8, "I:%05.2f", AnglePID.Ki);
-		OLED_Printf(0, 24, OLED_6X8, "D:%05.2f", AnglePID.Kd);
-		OLED_Printf(0, 32, OLED_6X8, "T:%+05.1f", AnglePID.Target);
-		OLED_Printf(0, 40, OLED_6X8, "A:%+05.1f", Angle);
-		OLED_Printf(0, 48, OLED_6X8, "O:%+05.0f", AnglePID.Out);
-		OLED_Printf(0, 56, OLED_6X8, "GY:%+05d", GY);
-		OLED_Printf(56, 56, OLED_6X8, "Offset:%02.0f", AnglePID.OutOffset);
-		OLED_Printf(50, 0, OLED_6X8, "Speed");
-		OLED_Printf(50, 8, OLED_6X8, "%05.2f", SpeedPID.Kp);
-		OLED_Printf(50, 16, OLED_6X8, "%05.2f", SpeedPID.Ki);
-		OLED_Printf(50, 24, OLED_6X8, "%05.2f", SpeedPID.Kd);
-		OLED_Printf(50, 32, OLED_6X8, "%+05.1f", SpeedPID.Target);
-		OLED_Printf(50, 40, OLED_6X8, "%+05.1f", AveSpeed);
-		OLED_Printf(50, 48, OLED_6X8, "%+05.0f", SpeedPID.Out);
-		OLED_Printf(88, 0, OLED_6X8, "Turn");
-		OLED_Printf(88, 8, OLED_6X8, "%05.2f", TurnPID.Kp);
-		OLED_Printf(88, 16, OLED_6X8, "%05.2f", TurnPID.Ki);
-		OLED_Printf(88, 24, OLED_6X8, "%05.2f", TurnPID.Kd);
-		OLED_Printf(88, 32, OLED_6X8, "%+05.1f", TurnPID.Target);
-		OLED_Printf(88, 40, OLED_6X8, "%+05.1f", DifSpeed);
-		OLED_Printf(88, 48, OLED_6X8, "%+05.0f", TurnPID.Out);
-		OLED_Update();
-		
-		if (NRF24L01_Receive() == 1)
-		{
-			uint8_t ID = NRF24L01_RxPacket[0];
-			
-			if (ID == 0x00 || ID == 0x01)
-			{
-				if (ID == 0x01)
-				{
-					NRF24L01_TxPacket[0] = 0x02;
-					NRF24L01_TxPacket[1] = (int8_t)LeftPWM;
-					NRF24L01_TxPacket[2] = (int8_t)RightPWM;
-					*(float *)&NRF24L01_TxPacket[4] = Angle;			//4 5 6 7
-					*(float *)&NRF24L01_TxPacket[8] = LeftSpeed;		//8 9 10 11
-					*(float *)&NRF24L01_TxPacket[12] = RightSpeed;		//12 13 14 15
-					
-					NRF24L01_Send();
-				}
-				
-//				int8_t LH = NRF24L01_RxPacket[1];
-				int8_t LV = NRF24L01_RxPacket[2];
-				int8_t RH = NRF24L01_RxPacket[3];
-//				int8_t RV = NRF24L01_RxPacket[4];
-				uint8_t KEY = NRF24L01_RxPacket[5];
-				
-				SpeedPID.Target = LV / 25.0;
-				TurnPID.Target = RH / 25.0;
-				
-				if (KEY == 1)
-				{
-					if (RunFlag == 0)
-					{
-						PID_Init(&AnglePID);
-						PID_Init(&SpeedPID);
-						PID_Init(&TurnPID);
-						RunFlag = 1;
-					}
-					else
-					{
-						RunFlag = 0;
-					}
-				}
-			}
-			
-		}
-		
-		if (BlueSerial_RxFlag == 1)
-		{
-			char *Tag = strtok(BlueSerial_RxPacket, ",");
-			if (strcmp(Tag, "key") == 0)
-			{
-				char *Name = strtok(NULL, ",");
-				char *Action = strtok(NULL, ",");
-				
-			}
-			else if (strcmp(Tag, "slider") == 0)
-			{
-				char *Name = strtok(NULL, ",");
-				char *Value = strtok(NULL, ",");
-				
-				if (strcmp(Name, "AngleKp") == 0)
-				{
-					AnglePID.Kp = atof(Value);
-				}
-				else if (strcmp(Name, "AngleKi") == 0)
-				{
-					AnglePID.Ki = atof(Value);
-				}
-				else if (strcmp(Name, "AngleKd") == 0)
-				{
-					AnglePID.Kd = atof(Value);
-				}
-				else if (strcmp(Name, "SpeedKp") == 0)
-				{
-					SpeedPID.Kp = atof(Value);
-				}
-				else if (strcmp(Name, "SpeedKi") == 0)
-				{
-					SpeedPID.Ki = atof(Value);
-				}
-				else if (strcmp(Name, "SpeedKd") == 0)
-				{
-					SpeedPID.Kd = atof(Value);
-				}
-				else if (strcmp(Name, "TurnKp") == 0)
-				{
-					TurnPID.Kp = atof(Value);
-				}
-				else if (strcmp(Name, "TurnKi") == 0)
-				{
-					TurnPID.Ki = atof(Value);
-				}
-				else if (strcmp(Name, "TurnKd") == 0)
-				{
-					TurnPID.Kd = atof(Value);
-				}
-				else if (strcmp(Name, "Offset") == 0)
-				{
-					AnglePID.OutOffset = atof(Value);
-				}
-			}
-			else if (strcmp(Tag, "joystick") == 0)
-			{
-				int8_t LH = atoi(strtok(NULL, ","));
-				int8_t LV = atoi(strtok(NULL, ","));
-				int8_t RH = atoi(strtok(NULL, ","));
-				int8_t RV = atoi(strtok(NULL, ","));
-				
-				SpeedPID.Target = LV / 25.0;
-				TurnPID.Target = RH / 25.0;
-			}
-			
-			BlueSerial_RxFlag = 0;
-		}
-		
-//		BlueSerial_Printf("[plot,%f,%f,%f]", AnglePID.ErrorInt, SpeedPID.ErrorInt, TurnPID.ErrorInt);
 	}
 }
 
 void TIM1_UP_IRQHandler(void)
 {
-	static uint16_t Count0, Count1;
-	
-	if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET)
-	{
+	static uint8_t s_ctrl_div = 0U;
+	static uint8_t s_vofa_div = 0U;
+
+	if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET) {
 		TIM_ClearITPendingBit(TIM1, TIM_IT_Update);
-		
+
 		Key_Tick();
-		
-		Count0 ++;
-		if (Count0 >= 10)
-		{
-			Count0 = 0;
-			
-			MPU6050_GetData(&AX, &AY, &AZ, &GX, &GY, &GZ);
-			
-			GY -= 16;
-			
-			AngleAcc = -atan2(AX, AZ) / 3.14159 * 180;
-			
-			AngleAcc += 0.5;
-			
-			AngleGyro = Angle + GY / 32768.0 * 2000 * 0.01;
-			
-			float Alpha = 0.01;
-			Angle = Alpha * AngleAcc + (1 - Alpha) * AngleGyro;
-			
-			if (Angle > 50 || Angle < -50)
-			{
-				RunFlag = 0;
+
+		if (g_rf_idle_ms < RF_TIMEOUT_MS) {
+			g_rf_idle_ms++;
+		} else {
+			g_v_ref_mps         = 0.0f;
+			g_yaw_rate_ref_rads = 0.0f;
+		}
+
+		s_vofa_div++;
+		if (s_vofa_div >= 20U) {
+			s_vofa_div  = 0U;
+			g_vofa_tick = 1U;
+		}
+
+		s_ctrl_div++;
+		if (s_ctrl_div >= 5U) {
+			int16_t ax, ay, az, gx, gy, gz;
+			int16_t cnt_l, cnt_r;
+			float pitch_acc, pitch_rate, yaw_rate;
+			Rte_BalCtrl_In_t  in;
+			Rte_BalCtrl_Out_t out;
+
+			s_ctrl_div = 0U;
+
+			MPU6050_GetData(&ax, &ay, &az, &gx, &gy, &gz);
+			cnt_l = Encoder_Get(1);
+			cnt_r = Encoder_Get(2);
+
+			pitch_acc  = IMU_PITCH_SIGN * (-atan2f((float)ax, (float)az));
+			pitch_rate = IMU_PITCH_SIGN * ((float)gy - s_gy_bias) * MPU6050_GYRO_RADS_PER_LSB;
+			yaw_rate   = IMU_YAW_SIGN   * ((float)gz - s_gz_bias) * MPU6050_GYRO_RADS_PER_LSB;
+
+			s_pitch_rad = (1.0f - COMP_ALPHA) * (s_pitch_rad + pitch_rate * CTRL_TS_S)
+			            + COMP_ALPHA * pitch_acc;
+
+			in.pitch_rad             = s_pitch_rad;
+			in.pitch_rate_rads       = pitch_rate;
+			in.yaw_rate_rads         = yaw_rate;
+			in.enc_delta_l_rad       = ENC_DIR_L * (float)cnt_l * ENCODER_RAD_PER_CNT;
+			in.enc_delta_r_rad       = ENC_DIR_R * (float)cnt_r * ENCODER_RAD_PER_CNT;
+			in.v_ref_mps             = g_v_ref_mps;
+			in.yaw_rate_ref_rads     = g_yaw_rate_ref_rads;
+			in.enable_cmd            = g_enable_cmd;
+			in.theta_zero_offset_rad = g_theta_zero_off_rad;
+
+			Rte_Write_BalCtrl_In(&in);
+			Rte_BalCtrl_Step_5ms();
+			Rte_Read_BalCtrl_Out(&out);
+
+			if (out.motor_enable != 0U) {
+				Motor_SetDuty(1, MOTOR_DIR_L * out.duty_l);
+				Motor_SetDuty(2, MOTOR_DIR_R * out.duty_r);
+			} else if (g_enable_cmd == 0U &&
+			           (g_openloop_test_l != 0.0f || g_openloop_test_r != 0.0f)) {
+				Motor_SetDuty(1, MOTOR_DIR_L * g_openloop_test_l);
+				Motor_SetDuty(2, MOTOR_DIR_R * g_openloop_test_r);
+			} else {
+				Motor_SetDuty(1, 0.0f);
+				Motor_SetDuty(2, 0.0f);
 			}
-			
-			if (RunFlag)
-			{
-				AnglePID.Actual = Angle;
-				PID_Update(&AnglePID);
-				AvePWM = -AnglePID.Out;
-				
-				LeftPWM = AvePWM + DifPWM / 2;
-				RightPWM = AvePWM - DifPWM / 2;
-				
-				if (LeftPWM > 100) {LeftPWM = 100;} else if (LeftPWM < -100) {LeftPWM = -100;}
-				if (RightPWM > 100) {RightPWM = 100;} else if (RightPWM < -100) {RightPWM = -100;}
-				
-				Motor_SetPWM(1, LeftPWM);
-				Motor_SetPWM(2, RightPWM);
-			}
-			else
-			{
-				Motor_SetPWM(1, 0);
-				Motor_SetPWM(2, 0);
+
+			g_isr_time_us = TIM_GetCounter(TIM1);
+			if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET) {
+				g_timer_err_flag = 1U;
+				TIM_ClearITPendingBit(TIM1, TIM_IT_Update);
 			}
 		}
-		
-		Count1 ++;
-		if (Count1 >= 50)
-		{
-			Count1 = 0;
-			
-			LeftSpeed = Encoder_Get(1) / 44.0 / 0.05 / 9.27666;
-			RightSpeed = Encoder_Get(2) / 44.0 / 0.05 / 9.27666;
-			
-			AveSpeed = (LeftSpeed + RightSpeed) / 2.0;
-			DifSpeed = LeftSpeed - RightSpeed;
-			
-			if (RunFlag)
-			{
-				SpeedPID.Actual = AveSpeed;
-				PID_Update(&SpeedPID);
-				AnglePID.Target = SpeedPID.Out;
-				
-				TurnPID.Actual = DifSpeed;
-				PID_Update(&TurnPID);
-				DifPWM = TurnPID.Out;
-			}
-		}
-		
-		
-		if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET)
-		{
-			TimerErrorFlag = 1;
-			TIM_ClearITPendingBit(TIM1, TIM_IT_Update);
-		}
-		TimerCount = TIM_GetCounter(TIM1);
 	}
 }

@@ -3,5 +3,6 @@
 
 void Motor_Init(void);
 void Motor_SetPWM(uint8_t n, int8_t PWM);
+void Motor_SetDuty(uint8_t n, float duty);
 
 #endif

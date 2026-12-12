@@ -16,8 +16,8 @@ void PWM_Init(void)
 	TIM_TimeBaseInitTypeDef TIM_TimeBaseInitStructure;
 	TIM_TimeBaseInitStructure.TIM_ClockDivision = TIM_CKD_DIV1;
 	TIM_TimeBaseInitStructure.TIM_CounterMode = TIM_CounterMode_Up;
-	TIM_TimeBaseInitStructure.TIM_Period = 100 - 1;		//ARR
-	TIM_TimeBaseInitStructure.TIM_Prescaler = 36 - 1;		//PSC
+	TIM_TimeBaseInitStructure.TIM_Period = 3600 - 1;	// 72MHz / 3600 = 20kHz, 3600 steps
+	TIM_TimeBaseInitStructure.TIM_Prescaler = 1 - 1;
 	TIM_TimeBaseInitStructure.TIM_RepetitionCounter = 0;
 	TIM_TimeBaseInit(TIM2, &TIM_TimeBaseInitStructure);
 	

@@ -22,7 +22,7 @@ void Serial_Init(void)
 	GPIO_Init(GPIOA, &GPIO_InitStructure);
 	
 	USART_InitTypeDef USART_InitStructure;
-	USART_InitStructure.USART_BaudRate = 9600;
+	USART_InitStructure.USART_BaudRate = 115200;
 	USART_InitStructure.USART_HardwareFlowControl = USART_HardwareFlowControl_None;
 	USART_InitStructure.USART_Mode = USART_Mode_Tx | USART_Mode_Rx;
 	USART_InitStructure.USART_Parity = USART_Parity_No;
@@ -95,10 +95,10 @@ int fputc(int ch, FILE *f)
 
 void Serial_Printf(char *format, ...)
 {
-	char String[100];
+	char String[160];
 	va_list arg;
 	va_start(arg, format);
-	vsprintf(String, format, arg);
+	vsnprintf(String, sizeof(String), format, arg);
 	va_end(arg);
 	Serial_SendString(String);
 }
