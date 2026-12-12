@@ -60,12 +60,10 @@ sys_d = c2d(sys_c, phys.Ts, 'zoh');
 Ad = sys_d.A;
 Bd = sys_d.B;
 
-% 首飞保守柔和权重（偏大 R_lqr 避免 408 CPR 量化噪声与 3% 死区诱发高频抖动）
-% 物理量纲参考：
-%   e_x ~ 0.15 m,  e_dx ~ 0.15 m/s,  e_theta ~ 0.08 rad (~4.6 deg),  e_dtheta ~ 0.8 rad/s
-%   u = duty ~ 0.25
-Q_lqr = diag([18.0, 22.0, 120.0, 3.0]);
-R_lqr = 22.0;
+% 首飞抗延迟保守权重（兼顾 5ms ZOH + MPU6050 DLPF + 齿轮回差相位滞后，禁止快极点过高！）
+% 特别注意：q4 必须极小，避免 |k_dtheta| 过大在 ~10ms 硬件延迟下诱发 20~40Hz 剧烈高频震动
+Q_lqr = diag([10.0, 18.0, 100.0, 0.002]);
+R_lqr = 90.0;
 
 [K_d, ~, poles_d] = dlqr(Ad, Bd, Q_lqr, R_lqr);
 
@@ -90,11 +88,11 @@ fprintf('[PASS] 校验2：所有离散闭环极点严格位于单位圆内。\n'
 K_T_equiv = K_d * mech.K_u;
 fprintf('等效双轮总力矩增益参考 K_T ≈ [%.4f, %.4f, %.4f, %.4f] N*m/state\n', K_T_equiv);
 
-%% 4. 未知参数大范围拉偏鲁棒性扫描（针对无法实测重量、电阻与粗测质心）
-mb_grid   = [0.32, 0.45, 0.65];       % 车身质量 ±40%
+%% 4. 未知参数大范围拉偏 + 10ms 真实硬件延迟鲁棒性扫描（针对无法实测重量、电阻与粗测质心）
+mb_grid   = [0.32, 0.45, 0.65];           % 车身质量 ±40%
 l_grid    = [0.015, 0.022, 0.035, 0.050]; % 质心高 15~50 mm
-Rtot_grid = [2.5, 4.0, 6.0];          % 回路总电阻 2.5~6.0 Ohm
-Vbus_grid = [6.8, 7.8, 8.4];          % 2S 18650 欠压到满电
+Rtot_grid = [1.8, 4.0, 6.0];              % 回路总电阻 1.8~6.0 Ohm（覆盖电机更强/更弱 3 倍范围）
+Vbus_grid = [6.8, 7.8, 8.4];              % 2S 18650 欠压到满电
 
 max_rho_all = 0;
 fail_cnt    = 0;
@@ -113,7 +111,10 @@ for mb_i = mb_grid
                 p_var.V_bus = Vb_i;
                 [~, ~, Ac_v, Bc_v] = build_wheeled_pendulum_ss(p_var);
                 sd_v = c2d(ss(Ac_v, Bc_v, eye(4), zeros(4,1)), phys.Ts, 'zoh');
-                rho  = max(abs(eig(sd_v.A - sd_v.B * K_d)));
+                % 串联 2 拍（10ms）延迟模型：覆盖 ZOH + MPU6050 DLPF + 通信延迟
+                A_aug = [sd_v.A, sd_v.B, zeros(4,1); zeros(1,4), 0, 1; zeros(1,6)];
+                B_aug = [zeros(4,1); 0; 1];
+                rho   = max(abs(eig(A_aug - B_aug * [K_d, 0, 0])));
                 max_rho_all = max(max_rho_all, rho);
                 if rho >= 1.0
                     fail_cnt = fail_cnt + 1;
@@ -123,13 +124,13 @@ for mb_i = mb_grid
     end
 end
 
-fprintf('\n--- 参数不确定性拉偏扫描 (%d 组极端组合) ---\n', total_cnt);
+fprintf('\n--- 参数不确定性 + 10ms 真实延迟拉偏扫描 (%d 组极端组合) ---\n', total_cnt);
 fprintf('覆盖范围: m_b=[%.2f..%.2f]kg, l=[%.0f..%.0f]mm, R_tot=[%.1f..%.1f]Ohm, V_bus=[%.1f..%.1f]V\n', ...
     mb_grid(1), mb_grid(end), l_grid(1)*1e3, l_grid(end)*1e3, ...
     Rtot_grid(1), Rtot_grid(end), Vbus_grid(1), Vbus_grid(end));
-fprintf('最坏情况闭环谱半径 max|eig| = %.5f, 失稳组合数 = %d / %d\n', max_rho_all, fail_cnt, total_cnt);
-assert(fail_cnt == 0, '存在拉偏失稳工况，请调保守 Q/R 权重！');
-fprintf('[PASS] 校验3：全部 %d 组不确定参数拉偏工况均严格稳定！\n', total_cnt);
+fprintf('含 10ms 延迟最坏闭环谱半径 max|eig| = %.5f, 失稳组合数 = %d / %d\n', max_rho_all, fail_cnt, total_cnt);
+assert(fail_cnt == 0, '存在含延迟拉偏失稳工况，请进一步调保守 Q/R 权重！');
+fprintf('[PASS] 校验3：全部 %d 组含 10ms 硬件延迟的极端拉偏工况均严格稳定！\n', total_cnt);
 
 %% 5. 写入 Simulink Data Dictionary: mbd/dd/BalCtrl_DD.sldd（100% 唯一真源）
 if exist(dd_path, 'file')
@@ -205,8 +206,8 @@ add_param(dSec, 'P_KpYaw',         single(0.18),               'single', 'Yaw he
 add_param(dSec, 'P_KdYaw',         single(0.06),               'single', 'Yaw rate D damping gain [duty/(rad/s)]');
 add_param(dSec, 'P_YawDutyMax',    single(0.25),               'single', 'Yaw differential duty saturation (reserves pitch margin)');
 add_param(dSec, 'P_DutyMax',       single(0.65),               'single', 'Single-wheel max safe duty clamp (initial conservative 65%)');
-add_param(dSec, 'P_DeadzoneDuty',  single(0.03),               'single', 'Brushed motor static friction deadzone compensation');
-add_param(dSec, 'P_DeadzoneBand',  single(0.006),              'single', 'Smooth linear ramp half-width for deadzone');
+add_param(dSec, 'P_DeadzoneDuty',  single(0.0),                'single', '首飞置0消除过零增益放大，站稳后可微调至0.01~0.02');
+add_param(dSec, 'P_DeadzoneBand',  single(0.03),               'single', '宽过渡带(0.03)防止死区斜率过高诱发过零抖动');
 add_param(dSec, 'P_TestPitchOnly', uint8(0),                   'uint8',  '1=zero k_x and k_dx for pitch-only first bringup');
 
 % --- 5.4 离线物理模型参数（仅用于 MIL Plant 仿真，不进入 SWC 代码生成）---
