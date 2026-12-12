@@ -1,0 +1,37 @@
+# Keil MDK build artifacts & user state
+stm32_fw/Objects/
+stm32_fw/Listings/
+stm32_fw/DebugConfig/
+*.uvguix.*
+*.uvoptx.bak
+*.scvd
+*.build_log.htm
+*.dep
+*.crf
+*.d
+*.o
+*.axf
+*.hex
+*.bin
+*.map
+*.htm
+*.lnp
+*.sct
+
+# MATLAB / Simulink generated cache & temporary files
+mbd/slprj/
+*.slxc
+*.autosave
+*.asv
+*.m~
+*.slx.r20*
+*_ert_rtw/
+*_grt_rtw/
+slprj/
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
