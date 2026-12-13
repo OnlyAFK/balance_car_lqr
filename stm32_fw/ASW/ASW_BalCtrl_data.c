@@ -5,7 +5,7 @@
  *
  * Model version              : 1.1
  * Simulink Coder version : 26.1 (R2026a) 20-Nov-2025
- * C source code generated on : Sun Dec 13 12:19:32 2026
+ * C source code generated on : Sun Dec 13 21:42:26 2026
  *
  * Target selection: grt.tlc
  * Note: GRT includes extra infrastructure and instrumentation for prototyping
@@ -30,7 +30,7 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
    *   '<S5>/L_GainDZ'
    *   '<S5>/R_GainDZ'
    */
-  0.015F,
+  0.0F,
 
   /* Variable: P_DutyMax
    * Referenced by:
@@ -62,7 +62,7 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
   /* Variable: P_K_Lqr
    * Referenced by: '<S4>/GainKLqr'
    */
-  { -0.77910161F, -1.35161471F, -1.62360954F, -0.13388148F },
+  { -0.500228763F, -1.15708721F, -1.42103875F, -0.0988425761F },
 
   /* Variable: P_KdYaw
    * Referenced by: '<S4>/GainKdYaw'

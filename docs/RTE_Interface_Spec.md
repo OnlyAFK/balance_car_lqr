@@ -72,7 +72,7 @@
 | `P_KdYaw` | `single` | `0.08f` | `s/rad` | 转向角速度阻尼增益 |
 | `P_YawDutyMax` | `single` | `0.25f` | - | 转向占空比独立限幅（保留直立裕量） |
 | `P_DutyMax` | `single` | `0.60f` | - | 单轮总占空比限幅（首飞保守 0.60，稳后可放至 0.95） |
-| `P_DeadzoneDuty` | `single` | `0.015f` | - | 温和静摩擦死区补偿幅值（最大过零斜率仅 1.43×） |
+| `P_DeadzoneDuty` | `single` | `0.0f` | - | 默认关闭死区补偿（避免 0° 过零增益放大激发齿隙抖动） |
 | `P_DeadzoneBand` | `single` | `0.035f` | - | 宽过渡带宽度（防死区斜率过高起振） |
 | `P_VrefAccelMax` | `single` | `0.45f` | `m/s²` | 遥控前进速度斜坡限幅（平滑起步防掀翻） |
 | `P_YawAccelMax` | `single` | `3.0f` | `rad/s²` | 遥控转向角速度斜坡限幅 |

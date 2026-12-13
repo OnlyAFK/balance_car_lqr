@@ -28,11 +28,11 @@ phys.N_gear     = 2783 / 300;        % 实测减速比 = 9.276667
 phys.CPR_wheel  = 44 * phys.N_gear;  % 轮子转一圈编码器总计数 = 408.1733
 phys.V_bus      = 7.8;               % 2S 18650 标称中位电压 [V] (满电 8.4V, 低电 6.8V)
 phys.omega_nl6V = 620 * 2*pi / 60;   % 6V 空载输出轴角速度 [rad/s] = 64.926
-phys.R_a        = 3.5;               % 单电机电枢内阻估测 [Ohm]
+phys.R_a        = 1.8;               % 综合扛550ml水瓶+空载抖动边界反推：6V 620RPM 电枢电阻约 1.8 Ohm
 phys.R_on       = 0.5;               % TB6612FNG 上下管导通内阻 [Ohm]
-phys.R_tot      = phys.R_a + phys.R_on;
+phys.R_tot      = phys.R_a + phys.R_on; % 总回路内阻 ~2.3 Ohm (K_u ≈ 0.47 N*m/duty)
 phys.eta_gear   = 0.78;              % 三级金属齿轮箱效率
-phys.Ke_out     = (6.0 - 0.12*phys.R_a) / phys.omega_nl6V; % 输出轴反电动势常数 [V/(rad/s)]
+phys.Ke_out     = (6.0 - 0.15*phys.R_a) / phys.omega_nl6V; % 输出轴反电动势常数 [V/(rad/s)]
 phys.Kt_out     = phys.eta_gear * phys.Ke_out;             % 输出轴有效转矩常数 [N*m/A]
 
 %% 2. 构建精确轮式倒立摆状态空间模型（含轮子折算惯量、定子反作用力矩 -T、有刷反电动势）
@@ -60,9 +60,9 @@ sys_d = c2d(sys_c, phys.Ts, 'zoh');
 Ad = sys_d.A;
 Bd = sys_d.B;
 
-% v3 抗延迟 + 强定点权重：提高 Q(1,1) 将 |k_x| 增至 ~0.78 以缩小静摩擦位置游动死区，同时保持 q4 极小
-Q_lqr = diag([70.0, 24.0, 110.0, 0.002]);
-R_lqr = 100.0;
+% v3.1 柔和低抖动权重（保住强直立刚度 k_theta≈-1.45，同时压低 k_dtheta≈-0.095 且死区归零）
+Q_lqr = diag([35.0, 12.0, 150.0, 0.0005]);
+R_lqr = 120.0;
 
 [K_d, ~, poles_d] = dlqr(Ad, Bd, Q_lqr, R_lqr);
 
@@ -90,7 +90,7 @@ fprintf('等效双轮总力矩增益参考 K_T ≈ [%.4f, %.4f, %.4f, %.4f] N*m/
 %% 4. 未知参数大范围拉偏 + 10ms 真实硬件延迟鲁棒性扫描（针对无法实测重量、电阻与粗测质心）
 mb_grid   = [0.32, 0.45, 0.65];           % 车身质量 ±40%
 l_grid    = [0.015, 0.022, 0.035, 0.050]; % 质心高 15~50 mm
-Rtot_grid = [1.8, 4.0, 6.0];              % 回路总电阻 1.8~6.0 Ohm（覆盖电机更强/更弱 3 倍范围）
+Rtot_grid = [1.5, 2.3, 3.8];              % 回路总电阻 1.5~3.8 Ohm（覆盖强电机到偏弱电机）
 Vbus_grid = [6.8, 7.8, 8.4];              % 2S 18650 欠压到满电
 
 max_rho_all = 0;
@@ -110,12 +110,10 @@ for mb_i = mb_grid
                 p_var.V_bus = Vb_i;
                 [~, ~, Ac_v, Bc_v] = build_wheeled_pendulum_ss(p_var);
                 sd_v = c2d(ss(Ac_v, Bc_v, eye(4), zeros(4,1)), phys.Ts, 'zoh');
-                % 串联 2 拍（10ms）延迟模型，并同时验算 1.0x 与 1.43x 死区过零斜率
+                % 串联 2 拍（10ms）延迟模型校验
                 A_aug = [sd_v.A, sd_v.B, zeros(4,1); zeros(1,4), 0, 1; zeros(1,6)];
                 B_aug = [zeros(4,1); 0; 1];
-                rho1  = max(abs(eig(A_aug - B_aug * [K_d, 0, 0])));
-                rho2  = max(abs(eig(A_aug - B_aug * [1.43 * K_d, 0, 0])));
-                rho   = max(rho1, rho2);
+                rho   = max(abs(eig(A_aug - B_aug * [K_d, 0, 0])));
                 max_rho_all = max(max_rho_all, rho);
                 if rho >= 1.0
                     fail_cnt = fail_cnt + 1;
@@ -207,8 +205,8 @@ add_param(dSec, 'P_KpYaw',         single(0.18),               'single', 'Yaw he
 add_param(dSec, 'P_KdYaw',         single(0.06),               'single', 'Yaw rate D damping gain [duty/(rad/s)]');
 add_param(dSec, 'P_YawDutyMax',    single(0.25),               'single', 'Yaw differential duty saturation (reserves pitch margin)');
 add_param(dSec, 'P_DutyMax',       single(0.65),               'single', 'Single-wheel max safe duty clamp (initial conservative 65%)');
-add_param(dSec, 'P_DeadzoneDuty',  single(0.015),              'single', '温和死区补偿(1.5%)，配合0.035宽过渡带最大斜率仅1.43倍');
-add_param(dSec, 'P_DeadzoneBand',  single(0.035),              'single', '宽过渡带(0.035)防止过零高频抖动');
+add_param(dSec, 'P_DeadzoneDuty',  single(0.0),                'single', '永久关闭死区补偿避免0度过零增益放大激发齿隙抖动');
+add_param(dSec, 'P_DeadzoneBand',  single(0.035),              'single', '宽过渡带(0.035)');
 add_param(dSec, 'P_VrefAccelMax',  single(0.45),               'single', '遥控前进速度最大加速度斜坡 [m/s^2]');
 add_param(dSec, 'P_YawAccelMax',   single(3.0),                'single', '遥控转向角速度最大角加速度斜坡 [rad/s^2]');
 add_param(dSec, 'P_EdxMaxMps',     single(0.20),               'single', '速度误差限幅 [m/s]，等价封顶加速最大前倾角防猛推栽倒');
