@@ -60,10 +60,9 @@ sys_d = c2d(sys_c, phys.Ts, 'zoh');
 Ad = sys_d.A;
 Bd = sys_d.B;
 
-% 首飞抗延迟保守权重（兼顾 5ms ZOH + MPU6050 DLPF + 齿轮回差相位滞后，禁止快极点过高！）
-% 特别注意：q4 必须极小，避免 |k_dtheta| 过大在 ~10ms 硬件延迟下诱发 20~40Hz 剧烈高频震动
-Q_lqr = diag([10.0, 18.0, 100.0, 0.002]);
-R_lqr = 90.0;
+% v3 抗延迟 + 强定点权重：提高 Q(1,1) 将 |k_x| 增至 ~0.78 以缩小静摩擦位置游动死区，同时保持 q4 极小
+Q_lqr = diag([70.0, 24.0, 110.0, 0.002]);
+R_lqr = 100.0;
 
 [K_d, ~, poles_d] = dlqr(Ad, Bd, Q_lqr, R_lqr);
 
@@ -111,10 +110,12 @@ for mb_i = mb_grid
                 p_var.V_bus = Vb_i;
                 [~, ~, Ac_v, Bc_v] = build_wheeled_pendulum_ss(p_var);
                 sd_v = c2d(ss(Ac_v, Bc_v, eye(4), zeros(4,1)), phys.Ts, 'zoh');
-                % 串联 2 拍（10ms）延迟模型：覆盖 ZOH + MPU6050 DLPF + 通信延迟
+                % 串联 2 拍（10ms）延迟模型，并同时验算 1.0x 与 1.43x 死区过零斜率
                 A_aug = [sd_v.A, sd_v.B, zeros(4,1); zeros(1,4), 0, 1; zeros(1,6)];
                 B_aug = [zeros(4,1); 0; 1];
-                rho   = max(abs(eig(A_aug - B_aug * [K_d, 0, 0])));
+                rho1  = max(abs(eig(A_aug - B_aug * [K_d, 0, 0])));
+                rho2  = max(abs(eig(A_aug - B_aug * [1.43 * K_d, 0, 0])));
+                rho   = max(rho1, rho2);
                 max_rho_all = max(max_rho_all, rho);
                 if rho >= 1.0
                     fail_cnt = fail_cnt + 1;
@@ -206,8 +207,11 @@ add_param(dSec, 'P_KpYaw',         single(0.18),               'single', 'Yaw he
 add_param(dSec, 'P_KdYaw',         single(0.06),               'single', 'Yaw rate D damping gain [duty/(rad/s)]');
 add_param(dSec, 'P_YawDutyMax',    single(0.25),               'single', 'Yaw differential duty saturation (reserves pitch margin)');
 add_param(dSec, 'P_DutyMax',       single(0.65),               'single', 'Single-wheel max safe duty clamp (initial conservative 65%)');
-add_param(dSec, 'P_DeadzoneDuty',  single(0.0),                'single', '首飞置0消除过零增益放大，站稳后可微调至0.01~0.02');
-add_param(dSec, 'P_DeadzoneBand',  single(0.03),               'single', '宽过渡带(0.03)防止死区斜率过高诱发过零抖动');
+add_param(dSec, 'P_DeadzoneDuty',  single(0.015),              'single', '温和死区补偿(1.5%)，配合0.035宽过渡带最大斜率仅1.43倍');
+add_param(dSec, 'P_DeadzoneBand',  single(0.035),              'single', '宽过渡带(0.035)防止过零高频抖动');
+add_param(dSec, 'P_VrefAccelMax',  single(0.45),               'single', '遥控前进速度最大加速度斜坡 [m/s^2]');
+add_param(dSec, 'P_YawAccelMax',   single(3.0),                'single', '遥控转向角速度最大角加速度斜坡 [rad/s^2]');
+add_param(dSec, 'P_EdxMaxMps',     single(0.20),               'single', '速度误差限幅 [m/s]，等价封顶加速最大前倾角防猛推栽倒');
 add_param(dSec, 'P_TestPitchOnly', uint8(0),                   'uint8',  '1=zero k_x and k_dx for pitch-only first bringup');
 
 % --- 5.4 离线物理模型参数（仅用于 MIL Plant 仿真，不进入 SWC 代码生成）---

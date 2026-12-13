@@ -28,8 +28,8 @@
 #define RAD_TO_DEG           (57.2957795f)
 #define DEG_TO_RAD           (0.0174532925f)
 #define RF_TIMEOUT_MS        (500U)
-#define REMOTE_V_MAX_MPS     (0.40f)
-#define REMOTE_YAW_MAX_RADS  (2.50f)
+#define REMOTE_V_MAX_MPS     (0.30f)
+#define REMOTE_YAW_MAX_RADS  (1.60f)
 
 /* ==================== BSW 运行期状态（中断与主循环共享） ==================== */
 static volatile uint8_t  g_enable_cmd         = 0U;
@@ -188,6 +188,16 @@ static void BSW_HandleBluetooth(void)
 					Rte_Set_BalCtrl_Cal(&cal);
 				} else if (strcmp(name, "KdYaw") == 0) {
 					cal.kd_yaw = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "VrefAcc") == 0) {
+					if (fval < 0.1f) { fval = 0.1f; }
+					if (fval > 2.0f) { fval = 2.0f; }
+					cal.vref_accel_max = fval;
+					Rte_Set_BalCtrl_Cal(&cal);
+				} else if (strcmp(name, "EdxMax") == 0) {
+					if (fval < 0.05f) { fval = 0.05f; }
+					if (fval > 0.60f) { fval = 0.60f; }
+					cal.edx_max_mps = fval;
 					Rte_Set_BalCtrl_Cal(&cal);
 				} else if (strcmp(name, "PitchOnly") == 0) {
 					Rte_Set_TestPitchOnly(fval > 0.5f ? 1U : 0U);

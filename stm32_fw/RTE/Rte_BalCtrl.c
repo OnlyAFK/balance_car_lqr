@@ -108,6 +108,8 @@ void Rte_Get_BalCtrl_Cal(Rte_BalCtrl_Cal_t *cal)
     cal->deadzone_duty   = ASW_BalCtrl_P.P_DeadzoneDuty;
     cal->kp_yaw          = ASW_BalCtrl_P.P_KpYaw;
     cal->kd_yaw          = ASW_BalCtrl_P.P_KdYaw;
+    cal->vref_accel_max  = ASW_BalCtrl_P.P_VrefAccelMax;
+    cal->edx_max_mps     = ASW_BalCtrl_P.P_EdxMaxMps;
     cal->test_pitch_only = ASW_BalCtrl_P.P_TestPitchOnly;
     if (primask == 0U) {
         __enable_irq();
@@ -131,6 +133,8 @@ void Rte_Set_BalCtrl_Cal(const Rte_BalCtrl_Cal_t *cal)
     ASW_BalCtrl_P.P_DeadzoneDuty  = cal->deadzone_duty;
     ASW_BalCtrl_P.P_KpYaw         = cal->kp_yaw;
     ASW_BalCtrl_P.P_KdYaw         = cal->kd_yaw;
+    ASW_BalCtrl_P.P_VrefAccelMax  = cal->vref_accel_max;
+    ASW_BalCtrl_P.P_EdxMaxMps     = cal->edx_max_mps;
     ASW_BalCtrl_P.P_TestPitchOnly = cal->test_pitch_only;
     if (primask == 0U) {
         __enable_irq();

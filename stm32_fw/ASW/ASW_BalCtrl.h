@@ -5,7 +5,7 @@
  *
  * Model version              : 1.1
  * Simulink Coder version : 26.1 (R2026a) 20-Nov-2025
- * C source code generated on : Sat Dec 12 22:36:34 2026
+ * C source code generated on : Sun Dec 13 12:19:32 2026
  *
  * Target selection: grt.tlc
  * Note: GRT includes extra infrastructure and instrumentation for prototyping
@@ -40,6 +40,7 @@
 typedef struct {
   real32_T UD_PhiEnc_DSTATE;           /* '<S1>/UD_PhiEnc' */
   real32_T X_UDRef_DSTATE;             /* '<S3>/X_UDRef' */
+  real32_T RL_V_UD_DSTATE;             /* '<S3>/RL_V_UD' */
   real32_T EncWin_Z1_DSTATE;           /* '<S1>/EncWin_Z1' */
   real32_T EncWin_Z2_DSTATE;           /* '<S1>/EncWin_Z2' */
   real32_T EncWin_Z3_DSTATE;           /* '<S1>/EncWin_Z3' */
@@ -50,6 +51,7 @@ typedef struct {
   real32_T GyrWin_Z4_DSTATE;           /* '<S1>/GyrWin_Z4' */
   real32_T UD_Yaw_DSTATE;              /* '<S1>/UD_Yaw' */
   real32_T Y_UDRef_DSTATE;             /* '<S3>/Y_UDRef' */
+  real32_T RL_Y_UD_DSTATE;             /* '<S3>/RL_Y_UD' */
   uint8_T is_active_c3_ASW_BalCtrl;    /* '<Root>/02_Safety_FSM' */
   uint8_T is_c3_ASW_BalCtrl;           /* '<Root>/02_Safety_FSM' */
 } DW_ASW_BalCtrl_T;
@@ -80,6 +82,9 @@ struct P_ASW_BalCtrl_T_ {
                                         * Referenced by:
                                         *   '<S5>/L_CDutyMax'
                                         *   '<S5>/R_CDutyMax'
+                                        */
+  real32_T P_EdxMaxMps;                /* Variable: P_EdxMaxMps
+                                        * Referenced by: '<S4>/C_EdxMax'
                                         */
   real32_T P_ExMaxM;                   /* Variable: P_ExMaxM
                                         * Referenced by: '<S3>/X_CMax'
@@ -114,8 +119,16 @@ struct P_ASW_BalCtrl_T_ {
                                         * Referenced by:
                                         *   '<S1>/C_Ts1'
                                         *   '<S1>/C_TsYaw'
+                                        *   '<S3>/RL_V_CTs'
+                                        *   '<S3>/RL_Y_CTs'
                                         *   '<S3>/X_CTs'
                                         *   '<S3>/Y_CTs'
+                                        */
+  real32_T P_VrefAccelMax;             /* Variable: P_VrefAccelMax
+                                        * Referenced by: '<S3>/RL_V_CAcc'
+                                        */
+  real32_T P_YawAccelMax;              /* Variable: P_YawAccelMax
+                                        * Referenced by: '<S3>/RL_Y_CAcc'
                                         */
   real32_T P_YawDutyMax;               /* Variable: P_YawDutyMax
                                         * Referenced by: '<S4>/C_YawMax'
@@ -146,6 +159,12 @@ struct P_ASW_BalCtrl_T_ {
                                         */
   real32_T X_UDRef_InitialCondition;   /* Expression: single(0)
                                         * Referenced by: '<S3>/X_UDRef'
+                                        */
+  real32_T RL_V_UD_InitialCondition;   /* Expression: single(0)
+                                        * Referenced by: '<S3>/RL_V_UD'
+                                        */
+  real32_T RL_V_CZero_Value;           /* Expression: single(0)
+                                        * Referenced by: '<S3>/RL_V_CZero'
                                         */
   real32_T X_CZero_Value;              /* Expression: single(0)
                                         * Referenced by: '<S3>/X_CZero'
@@ -185,6 +204,12 @@ struct P_ASW_BalCtrl_T_ {
                                         */
   real32_T Y_UDRef_InitialCondition;   /* Expression: single(0)
                                         * Referenced by: '<S3>/Y_UDRef'
+                                        */
+  real32_T RL_Y_UD_InitialCondition;   /* Expression: single(0)
+                                        * Referenced by: '<S3>/RL_Y_UD'
+                                        */
+  real32_T RL_Y_CZero_Value;           /* Expression: single(0)
+                                        * Referenced by: '<S3>/RL_Y_CZero'
                                         */
   real32_T Y_CZero_Value;              /* Expression: single(0)
                                         * Referenced by: '<S3>/Y_CZero'
@@ -246,10 +271,13 @@ extern RT_MODEL_ASW_BalCtrl_T *const ASW_BalCtrl_M;
  * '<S3>'   : 'ASW_BalCtrl/03_Ref_AntiWindup'
  * '<S4>'   : 'ASW_BalCtrl/04_LQR_and_Yaw_Ctrl'
  * '<S5>'   : 'ASW_BalCtrl/05_Mixer_Deadzone_Output'
- * '<S6>'   : 'ASW_BalCtrl/03_Ref_AntiWindup/X_SatErr'
- * '<S7>'   : 'ASW_BalCtrl/03_Ref_AntiWindup/Y_SatErr'
- * '<S8>'   : 'ASW_BalCtrl/04_LQR_and_Yaw_Ctrl/SatYaw'
- * '<S9>'   : 'ASW_BalCtrl/05_Mixer_Deadzone_Output/L_SatDuty'
- * '<S10>'  : 'ASW_BalCtrl/05_Mixer_Deadzone_Output/R_SatDuty'
+ * '<S6>'   : 'ASW_BalCtrl/03_Ref_AntiWindup/RL_V_SatStep'
+ * '<S7>'   : 'ASW_BalCtrl/03_Ref_AntiWindup/RL_Y_SatStep'
+ * '<S8>'   : 'ASW_BalCtrl/03_Ref_AntiWindup/X_SatErr'
+ * '<S9>'   : 'ASW_BalCtrl/03_Ref_AntiWindup/Y_SatErr'
+ * '<S10>'  : 'ASW_BalCtrl/04_LQR_and_Yaw_Ctrl/SatEdx'
+ * '<S11>'  : 'ASW_BalCtrl/04_LQR_and_Yaw_Ctrl/SatYaw'
+ * '<S12>'  : 'ASW_BalCtrl/05_Mixer_Deadzone_Output/L_SatDuty'
+ * '<S13>'  : 'ASW_BalCtrl/05_Mixer_Deadzone_Output/R_SatDuty'
  */
 #endif                                 /* ASW_BalCtrl_h_ */

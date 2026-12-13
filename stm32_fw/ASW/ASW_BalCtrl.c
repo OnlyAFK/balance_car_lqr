@@ -5,7 +5,7 @@
  *
  * Model version              : 1.1
  * Simulink Coder version : 26.1 (R2026a) 20-Nov-2025
- * C source code generated on : Sat Dec 12 22:36:34 2026
+ * C source code generated on : Sun Dec 13 12:19:32 2026
  *
  * Target selection: grt.tlc
  * Note: GRT includes extra infrastructure and instrumentation for prototyping
@@ -80,12 +80,15 @@ void ASW_BalCtrl_step(void)
   real32_T rtb_HalfEnc;
   real32_T rtb_MixL;
   real32_T rtb_NegYaw;
+  real32_T rtb_RL_Y_Out;
+  real32_T rtb_SubDx;
   real32_T rtb_SubTheta;
-  real32_T rtb_Y_ExOut;
+  real32_T rtb_X_ExOut;
   real32_T tmp;
   real32_T u0;
   uint8_T rtb_motor_enable;
   boolean_T guard1;
+  boolean_T guard2;
 
   /* Gain: '<S1>/HalfEnc' incorporates:
    *  Inport: '<Root>/In'
@@ -117,16 +120,13 @@ void ASW_BalCtrl_step(void)
 
   /* Chart: '<Root>/02_Safety_FSM' */
   guard1 = false;
+  guard2 = false;
   if (ASW_BalCtrl_DW.is_active_c3_ASW_BalCtrl == 0) {
     ASW_BalCtrl_DW.is_active_c3_ASW_BalCtrl = 1U;
     ASW_BalCtrl_DW.is_c3_ASW_BalCtrl = ASW_BalCtrl_IN_IDLE;
     ASW_BalCtrl_Y.Out.bal_state = 0U;
     rtb_motor_enable = 0U;
-
-    /* Switch: '<S3>/X_ExOut' incorporates:
-     *  Constant: '<S3>/X_CZero'
-     */
-    rtb_AbsTheta = ASW_BalCtrl_P.X_CZero_Value;
+    guard1 = true;
   } else {
     switch (ASW_BalCtrl_DW.is_c3_ASW_BalCtrl) {
      case ASW_BalCtrl_IN_BALANCING:
@@ -136,22 +136,14 @@ void ASW_BalCtrl_step(void)
         ASW_BalCtrl_DW.is_c3_ASW_BalCtrl = ASW_BalCtrl_IN_FALLEN;
         ASW_BalCtrl_Y.Out.bal_state = 2U;
         rtb_motor_enable = 0U;
-
-        /* Switch: '<S3>/X_ExOut' incorporates:
-         *  Constant: '<S3>/X_CZero'
-         */
-        rtb_AbsTheta = ASW_BalCtrl_P.X_CZero_Value;
+        guard1 = true;
       } else if (ASW_BalCtrl_U.In.enable_cmd == 0) {
         ASW_BalCtrl_DW.is_c3_ASW_BalCtrl = ASW_BalCtrl_IN_IDLE;
         ASW_BalCtrl_Y.Out.bal_state = 0U;
         rtb_motor_enable = 0U;
-
-        /* Switch: '<S3>/X_ExOut' incorporates:
-         *  Constant: '<S3>/X_CZero'
-         */
-        rtb_AbsTheta = ASW_BalCtrl_P.X_CZero_Value;
-      } else {
         guard1 = true;
+      } else {
+        guard2 = true;
       }
       break;
 
@@ -163,10 +155,7 @@ void ASW_BalCtrl_step(void)
         ASW_BalCtrl_Y.Out.bal_state = 0U;
       }
 
-      /* Switch: '<S3>/X_ExOut' incorporates:
-       *  Constant: '<S3>/X_CZero'
-       */
-      rtb_AbsTheta = ASW_BalCtrl_P.X_CZero_Value;
+      guard1 = true;
       break;
 
      default:
@@ -178,47 +167,95 @@ void ASW_BalCtrl_step(void)
         ASW_BalCtrl_DW.is_c3_ASW_BalCtrl = ASW_BalCtrl_IN_BALANCING;
         ASW_BalCtrl_Y.Out.bal_state = 1U;
         rtb_motor_enable = 1U;
-        guard1 = true;
+        guard2 = true;
       } else {
-        /* Switch: '<S3>/X_ExOut' incorporates:
-         *  Constant: '<S3>/X_CZero'
-         */
-        rtb_AbsTheta = ASW_BalCtrl_P.X_CZero_Value;
+        guard1 = true;
       }
       break;
     }
   }
 
-  if (guard1) {
+  if (guard2) {
+    /* Product: '<S3>/RL_V_StepMax' incorporates:
+     *  Constant: '<S3>/RL_V_CAcc'
+     *  Constant: '<S3>/RL_V_CTs'
+     *  Switch: '<S3>/RL_V_Out'
+     */
+    rtb_AbsTheta = ASW_BalCtrl_P.P_VrefAccelMax * ASW_BalCtrl_P.P_Ts;
+
+    /* Sum: '<S3>/RL_V_Diff' incorporates:
+     *  Inport: '<Root>/In'
+     *  Switch: '<S3>/RL_V_Out'
+     *  UnitDelay: '<S3>/RL_V_UD'
+     */
+    rtb_X_ExOut = ASW_BalCtrl_U.In.v_ref_mps - ASW_BalCtrl_DW.RL_V_UD_DSTATE;
+
+    /* Switch: '<S6>/Switch2' incorporates:
+     *  RelationalOperator: '<S6>/LowerRelop1'
+     *  Switch: '<S3>/RL_V_Out'
+     */
+    if (rtb_X_ExOut <= rtb_AbsTheta) {
+      /* Switch: '<S6>/Switch' incorporates:
+       *  RelationalOperator: '<S6>/UpperRelop'
+       *  UnaryMinus: '<S3>/RL_V_NegStep'
+       */
+      if (rtb_X_ExOut < -rtb_AbsTheta) {
+        rtb_AbsTheta = -rtb_AbsTheta;
+      } else {
+        rtb_AbsTheta = rtb_X_ExOut;
+      }
+
+      /* End of Switch: '<S6>/Switch' */
+    }
+
+    /* End of Switch: '<S6>/Switch2' */
+
+    /* Switch: '<S3>/RL_V_Out' incorporates:
+     *  Sum: '<S3>/RL_V_Next'
+     *  UnitDelay: '<S3>/RL_V_UD'
+     */
+    rtb_AbsTheta += ASW_BalCtrl_DW.RL_V_UD_DSTATE;
+
     /* Sum: '<S3>/X_ErrRaw' incorporates:
      *  Constant: '<S3>/X_CTs'
-     *  Inport: '<Root>/In'
      *  Product: '<S3>/X_ProdV'
      *  Sum: '<S3>/X_RefPred'
      *  Switch: '<S3>/X_ExOut'
      *  UnitDelay: '<S3>/X_UDRef'
      */
-    rtb_AbsTheta = rtb_GainRx - (ASW_BalCtrl_U.In.v_ref_mps * ASW_BalCtrl_P.P_Ts
-      + ASW_BalCtrl_DW.X_UDRef_DSTATE);
+    rtb_X_ExOut = rtb_GainRx - (rtb_AbsTheta * ASW_BalCtrl_P.P_Ts +
+      ASW_BalCtrl_DW.X_UDRef_DSTATE);
 
-    /* Switch: '<S6>/Switch2' incorporates:
+    /* Switch: '<S8>/Switch2' incorporates:
      *  Constant: '<S3>/X_CMax'
-     *  RelationalOperator: '<S6>/LowerRelop1'
-     *  RelationalOperator: '<S6>/UpperRelop'
+     *  RelationalOperator: '<S8>/LowerRelop1'
+     *  RelationalOperator: '<S8>/UpperRelop'
      *  Switch: '<S3>/X_ExOut'
-     *  Switch: '<S6>/Switch'
+     *  Switch: '<S8>/Switch'
      *  UnaryMinus: '<S3>/X_NegMax'
      */
-    if (rtb_AbsTheta > ASW_BalCtrl_P.P_ExMaxM) {
-      rtb_AbsTheta = ASW_BalCtrl_P.P_ExMaxM;
-    } else if (rtb_AbsTheta < -ASW_BalCtrl_P.P_ExMaxM) {
-      /* Switch: '<S6>/Switch' incorporates:
+    if (rtb_X_ExOut > ASW_BalCtrl_P.P_ExMaxM) {
+      rtb_X_ExOut = ASW_BalCtrl_P.P_ExMaxM;
+    } else if (rtb_X_ExOut < -ASW_BalCtrl_P.P_ExMaxM) {
+      /* Switch: '<S8>/Switch' incorporates:
        *  UnaryMinus: '<S3>/X_NegMax'
        */
-      rtb_AbsTheta = -ASW_BalCtrl_P.P_ExMaxM;
+      rtb_X_ExOut = -ASW_BalCtrl_P.P_ExMaxM;
     }
 
-    /* End of Switch: '<S6>/Switch2' */
+    /* End of Switch: '<S8>/Switch2' */
+  }
+
+  if (guard1) {
+    /* Switch: '<S3>/RL_V_Out' incorporates:
+     *  Constant: '<S3>/RL_V_CZero'
+     */
+    rtb_AbsTheta = ASW_BalCtrl_P.RL_V_CZero_Value;
+
+    /* Switch: '<S3>/X_ExOut' incorporates:
+     *  Constant: '<S3>/X_CZero'
+     */
+    rtb_X_ExOut = ASW_BalCtrl_P.X_CZero_Value;
   }
 
   /* End of Chart: '<Root>/02_Safety_FSM' */
@@ -271,28 +308,46 @@ void ASW_BalCtrl_step(void)
                   ASW_BalCtrl_DW.GyrWin_Z4_DSTATE) *
                  ASW_BalCtrl_P.GainGyrAvg_Gain) * ASW_BalCtrl_P.P_R_Wheel;
 
-  /* Switch: '<S4>/SwEx' incorporates:
+  /* Switch: '<S4>/SwEdx' incorporates:
    *  Constant: '<S4>/C_PitchOnly'
    *  Constant: '<S4>/C_ZeroS'
-   *  Inport: '<Root>/In'
-   *  Sum: '<S4>/SubDx'
-   *  Switch: '<S4>/SwEdx'
+   *  Switch: '<S4>/SwEx'
    */
   if (ASW_BalCtrl_P.P_TestPitchOnly != 0) {
+    rtb_SubDx = ASW_BalCtrl_P.C_ZeroS_Value;
     tmp = ASW_BalCtrl_P.C_ZeroS_Value;
-    rtb_AccYaw = ASW_BalCtrl_P.C_ZeroS_Value;
   } else {
-    tmp = rtb_AbsTheta;
-    rtb_AccYaw = rtb_GainRdx - ASW_BalCtrl_U.In.v_ref_mps;
+    /* Sum: '<S4>/SubDx' */
+    rtb_SubDx = rtb_GainRdx - rtb_AbsTheta;
+
+    /* Switch: '<S10>/Switch2' incorporates:
+     *  Constant: '<S4>/C_EdxMax'
+     *  RelationalOperator: '<S10>/LowerRelop1'
+     *  RelationalOperator: '<S10>/UpperRelop'
+     *  Switch: '<S10>/Switch'
+     *  UnaryMinus: '<S4>/NegEdxMax'
+     */
+    if (rtb_SubDx > ASW_BalCtrl_P.P_EdxMaxMps) {
+      rtb_SubDx = ASW_BalCtrl_P.P_EdxMaxMps;
+    } else if (rtb_SubDx < -ASW_BalCtrl_P.P_EdxMaxMps) {
+      /* Switch: '<S10>/Switch' incorporates:
+       *  UnaryMinus: '<S4>/NegEdxMax'
+       */
+      rtb_SubDx = -ASW_BalCtrl_P.P_EdxMaxMps;
+    }
+
+    /* End of Switch: '<S10>/Switch2' */
+    tmp = rtb_X_ExOut;
   }
+
+  /* End of Switch: '<S4>/SwEdx' */
 
   /* Gain: '<S4>/GainKLqr' incorporates:
    *  Inport: '<Root>/In'
    *  SignalConversion generated from: '<S4>/GainKLqr'
-   *  Switch: '<S4>/SwEdx'
    *  Switch: '<S4>/SwEx'
    */
-  tmp = ((ASW_BalCtrl_P.P_K_Lqr[0] * tmp + ASW_BalCtrl_P.P_K_Lqr[1] * rtb_AccYaw)
+  tmp = ((ASW_BalCtrl_P.P_K_Lqr[0] * tmp + ASW_BalCtrl_P.P_K_Lqr[1] * rtb_SubDx)
          + ASW_BalCtrl_P.P_K_Lqr[2] * rtb_SubTheta) + ASW_BalCtrl_P.P_K_Lqr[3] *
     ASW_BalCtrl_U.In.pitch_rate_rads;
 
@@ -305,42 +360,81 @@ void ASW_BalCtrl_step(void)
   rtb_AccYaw = ASW_BalCtrl_U.In.yaw_rate_rads * ASW_BalCtrl_P.P_Ts +
     ASW_BalCtrl_DW.UD_Yaw_DSTATE;
 
-  /* Switch: '<S3>/Y_ExOut' incorporates:
+  /* Switch: '<S3>/RL_Y_Out' incorporates:
+   *  Constant: '<S3>/RL_Y_CZero'
    *  Constant: '<S3>/Y_CZero'
+   *  Sum: '<S3>/RL_Y_Next'
+   *  Switch: '<S3>/Y_ExOut'
+   *  UnitDelay: '<S3>/RL_Y_UD'
    */
   if (rtb_motor_enable != 0) {
-    /* Sum: '<S3>/Y_ErrRaw' incorporates:
-     *  Constant: '<S3>/Y_CTs'
-     *  Inport: '<Root>/In'
-     *  Product: '<S3>/Y_ProdV'
-     *  Sum: '<S3>/Y_RefPred'
-     *  UnitDelay: '<S3>/Y_UDRef'
+    /* Product: '<S3>/RL_Y_StepMax' incorporates:
+     *  Constant: '<S3>/RL_Y_CAcc'
+     *  Constant: '<S3>/RL_Y_CTs'
      */
-    rtb_Y_ExOut = rtb_AccYaw - (ASW_BalCtrl_U.In.yaw_rate_ref_rads *
-      ASW_BalCtrl_P.P_Ts + ASW_BalCtrl_DW.Y_UDRef_DSTATE);
+    rtb_RL_Y_Out = ASW_BalCtrl_P.P_YawAccelMax * ASW_BalCtrl_P.P_Ts;
+
+    /* Sum: '<S3>/RL_Y_Diff' incorporates:
+     *  Inport: '<Root>/In'
+     *  UnitDelay: '<S3>/RL_Y_UD'
+     */
+    rtb_SubDx = ASW_BalCtrl_U.In.yaw_rate_ref_rads -
+      ASW_BalCtrl_DW.RL_Y_UD_DSTATE;
 
     /* Switch: '<S7>/Switch2' incorporates:
-     *  Constant: '<S3>/Y_CMax'
      *  RelationalOperator: '<S7>/LowerRelop1'
-     *  RelationalOperator: '<S7>/UpperRelop'
-     *  Switch: '<S7>/Switch'
-     *  UnaryMinus: '<S3>/Y_NegMax'
      */
-    if (rtb_Y_ExOut > ASW_BalCtrl_P.P_EyawMaxRad) {
-      rtb_Y_ExOut = ASW_BalCtrl_P.P_EyawMaxRad;
-    } else if (rtb_Y_ExOut < -ASW_BalCtrl_P.P_EyawMaxRad) {
+    if (rtb_SubDx <= rtb_RL_Y_Out) {
       /* Switch: '<S7>/Switch' incorporates:
-       *  UnaryMinus: '<S3>/Y_NegMax'
+       *  RelationalOperator: '<S7>/UpperRelop'
+       *  UnaryMinus: '<S3>/RL_Y_NegStep'
        */
-      rtb_Y_ExOut = -ASW_BalCtrl_P.P_EyawMaxRad;
+      if (rtb_SubDx < -rtb_RL_Y_Out) {
+        rtb_RL_Y_Out = -rtb_RL_Y_Out;
+      } else {
+        rtb_RL_Y_Out = rtb_SubDx;
+      }
+
+      /* End of Switch: '<S7>/Switch' */
     }
 
     /* End of Switch: '<S7>/Switch2' */
+    rtb_RL_Y_Out += ASW_BalCtrl_DW.RL_Y_UD_DSTATE;
+
+    /* Sum: '<S3>/Y_ErrRaw' incorporates:
+     *  Constant: '<S3>/Y_CTs'
+     *  Product: '<S3>/Y_ProdV'
+     *  Sum: '<S3>/RL_Y_Next'
+     *  Sum: '<S3>/Y_RefPred'
+     *  UnitDelay: '<S3>/RL_Y_UD'
+     *  UnitDelay: '<S3>/Y_UDRef'
+     */
+    rtb_SubDx = rtb_AccYaw - (rtb_RL_Y_Out * ASW_BalCtrl_P.P_Ts +
+      ASW_BalCtrl_DW.Y_UDRef_DSTATE);
+
+    /* Switch: '<S9>/Switch2' incorporates:
+     *  Constant: '<S3>/Y_CMax'
+     *  RelationalOperator: '<S9>/LowerRelop1'
+     *  RelationalOperator: '<S9>/UpperRelop'
+     *  Switch: '<S9>/Switch'
+     *  UnaryMinus: '<S3>/Y_NegMax'
+     */
+    if (rtb_SubDx > ASW_BalCtrl_P.P_EyawMaxRad) {
+      rtb_SubDx = ASW_BalCtrl_P.P_EyawMaxRad;
+    } else if (rtb_SubDx < -ASW_BalCtrl_P.P_EyawMaxRad) {
+      /* Switch: '<S9>/Switch' incorporates:
+       *  UnaryMinus: '<S3>/Y_NegMax'
+       */
+      rtb_SubDx = -ASW_BalCtrl_P.P_EyawMaxRad;
+    }
+
+    /* End of Switch: '<S9>/Switch2' */
   } else {
-    rtb_Y_ExOut = ASW_BalCtrl_P.Y_CZero_Value;
+    rtb_RL_Y_Out = ASW_BalCtrl_P.RL_Y_CZero_Value;
+    rtb_SubDx = ASW_BalCtrl_P.Y_CZero_Value;
   }
 
-  /* End of Switch: '<S3>/Y_ExOut' */
+  /* End of Switch: '<S3>/RL_Y_Out' */
 
   /* UnaryMinus: '<S4>/NegYaw' incorporates:
    *  Gain: '<S4>/GainKdYaw'
@@ -349,28 +443,27 @@ void ASW_BalCtrl_step(void)
    *  Sum: '<S4>/SubYawRate'
    *  Sum: '<S4>/SumYawPD'
    */
-  rtb_NegYaw = -((ASW_BalCtrl_U.In.yaw_rate_rads -
-                  ASW_BalCtrl_U.In.yaw_rate_ref_rads) * ASW_BalCtrl_P.P_KdYaw +
-                 ASW_BalCtrl_P.P_KpYaw * rtb_Y_ExOut);
+  rtb_NegYaw = -((ASW_BalCtrl_U.In.yaw_rate_rads - rtb_RL_Y_Out) *
+                 ASW_BalCtrl_P.P_KdYaw + ASW_BalCtrl_P.P_KpYaw * rtb_SubDx);
 
-  /* Switch: '<S8>/Switch2' incorporates:
+  /* Switch: '<S11>/Switch2' incorporates:
    *  Constant: '<S4>/C_YawMax'
-   *  RelationalOperator: '<S8>/LowerRelop1'
-   *  RelationalOperator: '<S8>/UpperRelop'
-   *  Switch: '<S8>/Switch'
+   *  RelationalOperator: '<S11>/LowerRelop1'
+   *  RelationalOperator: '<S11>/UpperRelop'
+   *  Switch: '<S11>/Switch'
    *  UnaryMinus: '<S4>/NegYaw'
    *  UnaryMinus: '<S4>/NegYawMax'
    */
   if (rtb_NegYaw > ASW_BalCtrl_P.P_YawDutyMax) {
     rtb_NegYaw = ASW_BalCtrl_P.P_YawDutyMax;
   } else if (rtb_NegYaw < -ASW_BalCtrl_P.P_YawDutyMax) {
-    /* Switch: '<S8>/Switch' incorporates:
+    /* Switch: '<S11>/Switch' incorporates:
      *  UnaryMinus: '<S4>/NegYawMax'
      */
     rtb_NegYaw = -ASW_BalCtrl_P.P_YawDutyMax;
   }
 
-  /* End of Switch: '<S8>/Switch2' */
+  /* End of Switch: '<S11>/Switch2' */
 
   /* Switch: '<S5>/L_Gate' incorporates:
    *  Constant: '<S5>/R_CZero'
@@ -400,11 +493,11 @@ void ASW_BalCtrl_step(void)
      */
     rtb_MixL += ASW_BalCtrl_P.P_DeadzoneDuty * u0;
 
-    /* Switch: '<S9>/Switch2' incorporates:
+    /* Switch: '<S12>/Switch2' incorporates:
      *  Constant: '<S5>/L_CDutyMax'
-     *  RelationalOperator: '<S9>/LowerRelop1'
-     *  RelationalOperator: '<S9>/UpperRelop'
-     *  Switch: '<S9>/Switch'
+     *  RelationalOperator: '<S12>/LowerRelop1'
+     *  RelationalOperator: '<S12>/UpperRelop'
+     *  Switch: '<S12>/Switch'
      *  UnaryMinus: '<S5>/L_NegDutyMax'
      */
     if (rtb_MixL > ASW_BalCtrl_P.P_DutyMax) {
@@ -413,7 +506,7 @@ void ASW_BalCtrl_step(void)
        */
       ASW_BalCtrl_Y.Out.duty_l = ASW_BalCtrl_P.P_DutyMax;
     } else if (rtb_MixL < -ASW_BalCtrl_P.P_DutyMax) {
-      /* Switch: '<S9>/Switch' incorporates:
+      /* Switch: '<S12>/Switch' incorporates:
        *  BusCreator: '<Root>/OutBusCre'
        *  Outport: '<Root>/Out'
        *  UnaryMinus: '<S5>/L_NegDutyMax'
@@ -422,12 +515,12 @@ void ASW_BalCtrl_step(void)
     } else {
       /* BusCreator: '<Root>/OutBusCre' incorporates:
        *  Outport: '<Root>/Out'
-       *  Switch: '<S9>/Switch'
+       *  Switch: '<S12>/Switch'
        */
       ASW_BalCtrl_Y.Out.duty_l = rtb_MixL;
     }
 
-    /* End of Switch: '<S9>/Switch2' */
+    /* End of Switch: '<S12>/Switch2' */
 
     /* Sum: '<S5>/MixR' incorporates:
      *  UnaryMinus: '<S4>/NegBal'
@@ -452,17 +545,17 @@ void ASW_BalCtrl_step(void)
      */
     rtb_MixL += ASW_BalCtrl_P.P_DeadzoneDuty * u0;
 
-    /* Switch: '<S10>/Switch2' incorporates:
+    /* Switch: '<S13>/Switch2' incorporates:
      *  Constant: '<S5>/R_CDutyMax'
-     *  RelationalOperator: '<S10>/LowerRelop1'
-     *  RelationalOperator: '<S10>/UpperRelop'
-     *  Switch: '<S10>/Switch'
+     *  RelationalOperator: '<S13>/LowerRelop1'
+     *  RelationalOperator: '<S13>/UpperRelop'
+     *  Switch: '<S13>/Switch'
      *  UnaryMinus: '<S5>/R_NegDutyMax'
      */
     if (rtb_MixL > ASW_BalCtrl_P.P_DutyMax) {
       ASW_BalCtrl_Y.Out.duty_r = ASW_BalCtrl_P.P_DutyMax;
     } else if (rtb_MixL < -ASW_BalCtrl_P.P_DutyMax) {
-      /* Switch: '<S10>/Switch' incorporates:
+      /* Switch: '<S13>/Switch' incorporates:
        *  UnaryMinus: '<S5>/R_NegDutyMax'
        */
       ASW_BalCtrl_Y.Out.duty_r = -ASW_BalCtrl_P.P_DutyMax;
@@ -470,7 +563,7 @@ void ASW_BalCtrl_step(void)
       ASW_BalCtrl_Y.Out.duty_r = rtb_MixL;
     }
 
-    /* End of Switch: '<S10>/Switch2' */
+    /* End of Switch: '<S13>/Switch2' */
   } else {
     /* BusCreator: '<Root>/OutBusCre' incorporates:
      *  Constant: '<S5>/L_CZero'
@@ -492,7 +585,7 @@ void ASW_BalCtrl_step(void)
   ASW_BalCtrl_Y.Out.dbg_dtheta_rads = ASW_BalCtrl_U.In.pitch_rate_rads;
   ASW_BalCtrl_Y.Out.dbg_x_m = rtb_GainRx;
   ASW_BalCtrl_Y.Out.dbg_dx_mps = rtb_GainRdx;
-  ASW_BalCtrl_Y.Out.dbg_ex_m = rtb_AbsTheta;
+  ASW_BalCtrl_Y.Out.dbg_ex_m = rtb_X_ExOut;
   ASW_BalCtrl_Y.Out.dbg_yaw_rad = rtb_AccYaw;
   ASW_BalCtrl_Y.Out.dbg_u_bal_duty = -tmp;
   ASW_BalCtrl_Y.Out.dbg_u_yaw_duty = rtb_NegYaw;
@@ -503,7 +596,10 @@ void ASW_BalCtrl_step(void)
   /* Update for UnitDelay: '<S3>/X_UDRef' incorporates:
    *  Sum: '<S3>/X_BackCalc'
    */
-  ASW_BalCtrl_DW.X_UDRef_DSTATE = rtb_GainRx - rtb_AbsTheta;
+  ASW_BalCtrl_DW.X_UDRef_DSTATE = rtb_GainRx - rtb_X_ExOut;
+
+  /* Update for UnitDelay: '<S3>/RL_V_UD' */
+  ASW_BalCtrl_DW.RL_V_UD_DSTATE = rtb_AbsTheta;
 
   /* Update for UnitDelay: '<S1>/EncWin_Z1' */
   ASW_BalCtrl_DW.EncWin_Z1_DSTATE = rtb_HalfEnc;
@@ -537,7 +633,10 @@ void ASW_BalCtrl_step(void)
   /* Update for UnitDelay: '<S3>/Y_UDRef' incorporates:
    *  Sum: '<S3>/Y_BackCalc'
    */
-  ASW_BalCtrl_DW.Y_UDRef_DSTATE = rtb_AccYaw - rtb_Y_ExOut;
+  ASW_BalCtrl_DW.Y_UDRef_DSTATE = rtb_AccYaw - rtb_SubDx;
+
+  /* Update for UnitDelay: '<S3>/RL_Y_UD' */
+  ASW_BalCtrl_DW.RL_Y_UD_DSTATE = rtb_RL_Y_Out;
 }
 
 /* Model initialize function */
@@ -563,6 +662,9 @@ void ASW_BalCtrl_initialize(void)
 
   /* InitializeConditions for UnitDelay: '<S3>/X_UDRef' */
   ASW_BalCtrl_DW.X_UDRef_DSTATE = ASW_BalCtrl_P.X_UDRef_InitialCondition;
+
+  /* InitializeConditions for UnitDelay: '<S3>/RL_V_UD' */
+  ASW_BalCtrl_DW.RL_V_UD_DSTATE = ASW_BalCtrl_P.RL_V_UD_InitialCondition;
 
   /* InitializeConditions for UnitDelay: '<S1>/EncWin_Z1' */
   ASW_BalCtrl_DW.EncWin_Z1_DSTATE = ASW_BalCtrl_P.EncWin_Z1_InitialCondition;
@@ -593,6 +695,9 @@ void ASW_BalCtrl_initialize(void)
 
   /* InitializeConditions for UnitDelay: '<S3>/Y_UDRef' */
   ASW_BalCtrl_DW.Y_UDRef_DSTATE = ASW_BalCtrl_P.Y_UDRef_InitialCondition;
+
+  /* InitializeConditions for UnitDelay: '<S3>/RL_Y_UD' */
+  ASW_BalCtrl_DW.RL_Y_UD_DSTATE = ASW_BalCtrl_P.RL_Y_UD_InitialCondition;
 
   /* SystemInitialize for Chart: '<Root>/02_Safety_FSM' */
   ASW_BalCtrl_Y.Out.bal_state = 0U;

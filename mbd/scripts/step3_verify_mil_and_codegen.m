@@ -77,7 +77,26 @@ assert(~isempty(fall_idx) && all(simOut4b.log_duty_l.Data(fall_idx:end) == 0), .
 fprintf('[PASS] 场景4b通过：推倒超过 38deg 后于 t=%.3fs 立即切入 FALLEN 且锁存输出为 0。\n\n', ...
     simOut4b.log_bal_state.Time(fall_idx));
 
+% --- 场景 5：暴力满摇杆阶跃测试（模拟手指瞬间猛推到底 0 -> 0.30 m/s + 1.6 rad/s 转向，含 10ms 硬件延迟）---
+set_mil_case(mil, 0.0, 0.0, 1.0, 1.0, 1.0, 7.8, 'uint8(1)');
+set_param([mil '/Src_Vref'],       'Time', '1.0', 'After', '0.30');
+set_param([mil '/Src_VrefStop'],   'Time', '4.0', 'After', '-0.30');
+set_param([mil '/Src_YawRateRef'], 'Value', 'single(1.6)');
+simOut5 = sim(mil, 'StopTime', '8.0');
+th5 = simOut5.log_true_theta.Data;
+x5  = simOut5.log_true_x.Data;
+st5 = simOut5.log_bal_state.Data;
+x_ss_pp = (max(x5(end-300:end)) - min(x5(end-300:end))) * 100.0; % cm
+fprintf('=== MIL 场景5（含10ms延迟 + 猛推满摇杆 0.30m/s + 1.6rad/s 转向 + 稳停定点精度）===\n');
+fprintf('猛推峰值倾角: %.2f deg (安全门限 38 deg), 稳态原地峰峰值游动: %.2f cm, 终态: %d\n', ...
+    max(abs(rad2deg(th5))), x_ss_pp, st5(end));
+assert(st5(end) == 1 && max(abs(rad2deg(th5))) < 22.0, '场景5失败：猛推满摇杆导致倾角过大或倒地！');
+fprintf('[PASS] 场景5通过：猛推满摇杆安全受控，不栽倒！\n\n');
+
 % 恢复 MIL 模型为默认标称工况并保存
+set_param([mil '/Src_Vref'],       'Time', '3.0', 'After', '0.25');
+set_param([mil '/Src_VrefStop'],   'Time', '7.0', 'After', '-0.25');
+set_param([mil '/Src_YawRateRef'], 'Value', 'single(0.0)');
 set_mil_case(mil, 0.12, 0.0, 1.0, 1.0, 1.0, 7.8, 'uint8(1)');
 save_system(mil);
 close_system(mil, 0);

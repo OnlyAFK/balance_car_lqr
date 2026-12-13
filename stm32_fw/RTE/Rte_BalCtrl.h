@@ -41,6 +41,8 @@ typedef struct {
     float   deadzone_duty;
     float   kp_yaw;
     float   kd_yaw;
+    float   vref_accel_max;
+    float   edx_max_mps;
     uint8_t test_pitch_only;
 } Rte_BalCtrl_Cal_t;
 

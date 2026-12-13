@@ -5,7 +5,7 @@
  *
  * Model version              : 1.1
  * Simulink Coder version : 26.1 (R2026a) 20-Nov-2025
- * C source code generated on : Sat Dec 12 22:36:34 2026
+ * C source code generated on : Sun Dec 13 12:19:32 2026
  *
  * Target selection: grt.tlc
  * Note: GRT includes extra infrastructure and instrumentation for prototyping
@@ -23,14 +23,14 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
    *   '<S5>/L_CBand'
    *   '<S5>/R_CBand'
    */
-  0.03F,
+  0.035F,
 
   /* Variable: P_DeadzoneDuty
    * Referenced by:
    *   '<S5>/L_GainDZ'
    *   '<S5>/R_GainDZ'
    */
-  0.0F,
+  0.015F,
 
   /* Variable: P_DutyMax
    * Referenced by:
@@ -38,6 +38,11 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
    *   '<S5>/R_CDutyMax'
    */
   0.65F,
+
+  /* Variable: P_EdxMaxMps
+   * Referenced by: '<S4>/C_EdxMax'
+   */
+  0.2F,
 
   /* Variable: P_ExMaxM
    * Referenced by: '<S3>/X_CMax'
@@ -57,7 +62,7 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
   /* Variable: P_K_Lqr
    * Referenced by: '<S4>/GainKLqr'
    */
-  { -0.311167538F, -1.11608815F, -1.5355792F, -0.119250871F },
+  { -0.77910161F, -1.35161471F, -1.62360954F, -0.13388148F },
 
   /* Variable: P_KdYaw
    * Referenced by: '<S4>/GainKdYaw'
@@ -90,10 +95,22 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
    * Referenced by:
    *   '<S1>/C_Ts1'
    *   '<S1>/C_TsYaw'
+   *   '<S3>/RL_V_CTs'
+   *   '<S3>/RL_Y_CTs'
    *   '<S3>/X_CTs'
    *   '<S3>/Y_CTs'
    */
   0.005F,
+
+  /* Variable: P_VrefAccelMax
+   * Referenced by: '<S3>/RL_V_CAcc'
+   */
+  0.45F,
+
+  /* Variable: P_YawAccelMax
+   * Referenced by: '<S3>/RL_Y_CAcc'
+   */
+  3.0F,
 
   /* Variable: P_YawDutyMax
    * Referenced by: '<S4>/C_YawMax'
@@ -142,6 +159,16 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
 
   /* Expression: single(0)
    * Referenced by: '<S3>/X_UDRef'
+   */
+  0.0F,
+
+  /* Expression: single(0)
+   * Referenced by: '<S3>/RL_V_UD'
+   */
+  0.0F,
+
+  /* Expression: single(0)
+   * Referenced by: '<S3>/RL_V_CZero'
    */
   0.0F,
 
@@ -207,6 +234,16 @@ P_ASW_BalCtrl_T ASW_BalCtrl_P = {
 
   /* Expression: single(0)
    * Referenced by: '<S3>/Y_UDRef'
+   */
+  0.0F,
+
+  /* Expression: single(0)
+   * Referenced by: '<S3>/RL_Y_UD'
+   */
+  0.0F,
+
+  /* Expression: single(0)
+   * Referenced by: '<S3>/RL_Y_CZero'
    */
   0.0F,
 

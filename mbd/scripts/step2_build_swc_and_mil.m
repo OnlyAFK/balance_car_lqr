@@ -253,60 +253,78 @@ t4.SourceOClock      = 9;
 t4.DestinationOClock = 6;
 t4.LabelString       = '[enable_cmd == uint8(0)]';
 
-%% --- Subsystem 3: 03_Ref_AntiWindup (平滑轨迹 + 限幅反扣防积分饱和 + 软启动无扰对齐) ---
+%% --- Subsystem 3: 03_Ref_AntiWindup (加速度斜坡柔化 + 限幅反扣防积分饱和 + 软启动无扰对齐) ---
 ss3 = [swc '/03_Ref_AntiWindup'];
-add_block('simulink/Ports & Subsystems/Subsystem', ss3, 'Position', [520, 120, 690, 290]);
+add_block('simulink/Ports & Subsystems/Subsystem', ss3, 'Position', [520, 110, 700, 300]);
 delete_default_contents(ss3);
 
 in3_names = {'x','yaw_rad','v_ref_mps','yaw_rate_ref_rads','motor_enable'};
 for i = 1:numel(in3_names)
     add_block('simulink/Sources/In1', [ss3 '/' in3_names{i}], 'Position', [30, 40+65*(i-1), 60, 54+65*(i-1)]);
 end
-add_block('simulink/Sinks/Out1', [ss3 '/e_x'],   'Position', [780, 95,  810, 109]);
-add_block('simulink/Sinks/Out1', [ss3 '/e_yaw'], 'Position', [780, 285, 810, 299]);
+add_block('simulink/Sinks/Out1', [ss3 '/e_x'],           'Position', [1060, 95,  1090, 109]);
+add_block('simulink/Sinks/Out1', [ss3 '/e_yaw'],         'Position', [1060, 285, 1090, 299]);
+add_block('simulink/Sinks/Out1', [ss3 '/v_ref_filt'],    'Position', [1060, 155, 1090, 169]);
+add_block('simulink/Sinks/Out1', [ss3 '/yaw_rate_filt'], 'Position', [1060, 345, 1090, 359]);
 
-% X 通道防饱和跟踪器
-build_antiwindup_tracker(ss3, 'X', 'x/1', 'v_ref_mps/1', 'motor_enable/1', 'P_ExMaxM', 40);
+% 遥控速度与转向角速度斜坡限幅（防猛推摇杆阶跃阶跃掀翻，失能时自动归零）
+build_rate_limiter(ss3, 'RL_V', 'v_ref_mps/1',         'motor_enable/1', 'P_VrefAccelMax', 40);
+build_rate_limiter(ss3, 'RL_Y', 'yaw_rate_ref_rads/1', 'motor_enable/1', 'P_YawAccelMax',  230);
+add_line(ss3, 'RL_V_Out/1', 'v_ref_filt/1',    'autorouting', 'on');
+add_line(ss3, 'RL_Y_Out/1', 'yaw_rate_filt/1', 'autorouting', 'on');
+
+% X 通道防饱和跟踪器（基于斜坡柔化后的 v_ref_filt）
+build_antiwindup_tracker(ss3, 'X', 'x/1', 'RL_V_Out/1', 'motor_enable/1', 'P_ExMaxM', 40);
 add_line(ss3, 'X_ExOut/1', 'e_x/1', 'autorouting', 'on');
 
-% Yaw 通道防饱和跟踪器
-build_antiwindup_tracker(ss3, 'Y', 'yaw_rad/1', 'yaw_rate_ref_rads/1', 'motor_enable/1', 'P_EyawMaxRad', 230);
+% Yaw 通道防饱和跟踪器（基于斜坡柔化后的 yaw_rate_filt）
+build_antiwindup_tracker(ss3, 'Y', 'yaw_rad/1', 'RL_Y_Out/1', 'motor_enable/1', 'P_EyawMaxRad', 230);
 add_line(ss3, 'Y_ExOut/1', 'e_yaw/1', 'autorouting', 'on');
 
-%% --- Subsystem 4: 04_LQR_and_Yaw_Ctrl (离散 LQR + TEST_PITCH_ONLY + Yaw PD 独立限幅) ---
+%% --- Subsystem 4: 04_LQR_and_Yaw_Ctrl (离散 LQR + e_dx倾角保护限幅 + TEST_PITCH_ONLY + Yaw PD) ---
 ss4 = [swc '/04_LQR_and_Yaw_Ctrl'];
-add_block('simulink/Ports & Subsystems/Subsystem', ss4, 'Position', [760, 120, 940, 320]);
+add_block('simulink/Ports & Subsystems/Subsystem', ss4, 'Position', [760, 110, 940, 320]);
 delete_default_contents(ss4);
 
 in4_names = {'e_x','dx','v_ref_mps','theta','dtheta','e_yaw','yaw_rate_rads','yaw_rate_ref_rads'};
 for i = 1:numel(in4_names)
     add_block('simulink/Sources/In1', [ss4 '/' in4_names{i}], 'Position', [30, 30+45*(i-1), 60, 44+45*(i-1)]);
 end
-add_block('simulink/Sinks/Out1', [ss4 '/u_bal'], 'Position', [760, 105, 790, 119]);
-add_block('simulink/Sinks/Out1', [ss4 '/u_yaw'], 'Position', [760, 295, 790, 309]);
+add_block('simulink/Sinks/Out1', [ss4 '/u_bal'], 'Position', [820, 105, 850, 119]);
+add_block('simulink/Sinks/Out1', [ss4 '/u_yaw'], 'Position', [820, 295, 850, 309]);
 
-% e_dx = dx - v_ref_mps
+% e_dx = clamp(dx - v_ref_filt, -P_EdxMaxMps, +P_EdxMaxMps) —— 等价封顶加速最大前倾角，防猛推栽倒
 add_block('simulink/Math Operations/Add', [ss4 '/SubDx'], ...
-    'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [130, 75, 160, 115]);
-add_line(ss4, 'dx/1',        'SubDx/1', 'autorouting', 'on');
-add_line(ss4, 'v_ref_mps/1', 'SubDx/2', 'autorouting', 'on');
+    'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [120, 75, 150, 115]);
+add_block('simulink/Sources/Constant', [ss4 '/C_EdxMax'], ...
+    'Value', 'P_EdxMaxMps', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [105, 140, 185, 160]);
+add_block('simulink/Math Operations/Unary Minus', [ss4 '/NegEdxMax'], ...
+    'Position', [190, 170, 220, 195]);
+add_block('simulink/Discontinuities/Saturation Dynamic', [ss4 '/SatEdx'], ...
+    'OutDataTypeStr', 'single', 'Position', [215, 85, 250, 125]);
+add_line(ss4, 'dx/1',        'SubDx/1',     'autorouting', 'on');
+add_line(ss4, 'v_ref_mps/1', 'SubDx/2',     'autorouting', 'on');
+add_line(ss4, 'C_EdxMax/1',  'SatEdx/1',    'autorouting', 'on');
+add_line(ss4, 'SubDx/1',     'SatEdx/2',    'autorouting', 'on');
+add_line(ss4, 'C_EdxMax/1',  'NegEdxMax/1', 'autorouting', 'on');
+add_line(ss4, 'NegEdxMax/1', 'SatEdx/3',    'autorouting', 'on');
 
 % P_TestPitchOnly 调试开关：为 1 时屏蔽 e_x 和 e_dx
 add_block('simulink/Sources/Constant', [ss4 '/C_PitchOnly'], ...
     'Value', 'P_TestPitchOnly', 'OutDataTypeStr', 'uint8', 'SampleTime', '0.005', 'Position', [130, 15, 220, 35]);
 add_block('simulink/Sources/Constant', [ss4 '/C_ZeroS'], ...
-    'Value', 'single(0)', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [180, 130, 230, 150]);
+    'Value', 'single(0)', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [240, 145, 290, 165]);
 
 add_block('simulink/Signal Routing/Switch', [ss4 '/SwEx'], ...
-    'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [270, 30, 305, 70]);
+    'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [310, 30, 345, 70]);
 add_block('simulink/Signal Routing/Switch', [ss4 '/SwEdx'], ...
-    'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [270, 85, 305, 125]);
+    'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [310, 85, 345, 125]);
 add_line(ss4, 'C_ZeroS/1',     'SwEx/1',  'autorouting', 'on');
 add_line(ss4, 'C_PitchOnly/1', 'SwEx/2',  'autorouting', 'on');
 add_line(ss4, 'e_x/1',         'SwEx/3',  'autorouting', 'on');
 add_line(ss4, 'C_ZeroS/1',     'SwEdx/1', 'autorouting', 'on');
 add_line(ss4, 'C_PitchOnly/1', 'SwEdx/2', 'autorouting', 'on');
-add_line(ss4, 'SubDx/1',       'SwEdx/3', 'autorouting', 'on');
+add_line(ss4, 'SatEdx/1',      'SwEdx/3', 'autorouting', 'on');
 
 % 状态误差向量 [e_x; e_dx; theta; dtheta] -> Gain(P_K_Lqr) -> UnaryMinus -> u_bal
 add_block('simulink/Signal Routing/Mux', [ss4 '/MuxState'], ...
@@ -400,12 +418,12 @@ add_line(swc, '02_Safety_FSM/2',       '03_Ref_AntiWindup/5', 'autorouting', 'on
 
 add_line(swc, '03_Ref_AntiWindup/1',   '04_LQR_and_Yaw_Ctrl/1', 'autorouting', 'on'); % e_x
 add_line(swc, '01_Input_Kinematics/4', '04_LQR_and_Yaw_Ctrl/2', 'autorouting', 'on'); % dx
-add_line(swc, 'InBusSel/6',            '04_LQR_and_Yaw_Ctrl/3', 'autorouting', 'on'); % v_ref_mps
+add_line(swc, '03_Ref_AntiWindup/3',   '04_LQR_and_Yaw_Ctrl/3', 'autorouting', 'on'); % v_ref_filt
 add_line(swc, '01_Input_Kinematics/1', '04_LQR_and_Yaw_Ctrl/4', 'autorouting', 'on'); % theta
 add_line(swc, '01_Input_Kinematics/2', '04_LQR_and_Yaw_Ctrl/5', 'autorouting', 'on'); % dtheta
 add_line(swc, '03_Ref_AntiWindup/2',   '04_LQR_and_Yaw_Ctrl/6', 'autorouting', 'on'); % e_yaw
 add_line(swc, 'InBusSel/3',            '04_LQR_and_Yaw_Ctrl/7', 'autorouting', 'on'); % yaw_rate_rads
-add_line(swc, 'InBusSel/7',            '04_LQR_and_Yaw_Ctrl/8', 'autorouting', 'on'); % yaw_rate_ref_rads
+add_line(swc, '03_Ref_AntiWindup/4',   '04_LQR_and_Yaw_Ctrl/8', 'autorouting', 'on'); % yaw_rate_filt
 
 add_line(swc, '04_LQR_and_Yaw_Ctrl/1', '05_Mixer_Deadzone_Output/1', 'autorouting', 'on'); % u_bal
 add_line(swc, '04_LQR_and_Yaw_Ctrl/2', '05_Mixer_Deadzone_Output/2', 'autorouting', 'on'); % u_yaw
@@ -571,19 +589,23 @@ for k = 1:size(mil_in_links, 1)
 end
 add_line(mil, 'MIL_InBus/1', 'SWC_BalCtrl/1', 'autorouting', 'on');
 
-% 拆包 SWC 输出，经 1 拍 Unit Delay 反馈给被控对象（模拟真实单片机 ZOH 延迟）
+% 拆包 SWC 输出，经 2 拍 Unit Delay (10ms) 反馈给被控对象（模拟真实 ZOH + MPU6050 DLPF 硬件总延迟！）
 add_block('simulink/Signal Routing/Bus Selector', [mil '/MIL_OutSel'], ...
     'OutputSignals', 'duty_l,duty_r,bal_state,dbg_theta_rad,dbg_x_m,dbg_dx_mps,dbg_ex_m,dbg_u_bal_duty', ...
     'Position', [770, 120, 780, 340]);
 add_line(mil, 'SWC_BalCtrl/1', 'MIL_OutSel/1', 'autorouting', 'on');
 
-add_block('simulink/Discrete/Unit Delay', [mil '/UD_DutyL'], 'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [360, 40, 395, 65]);
-add_block('simulink/Discrete/Unit Delay', [mil '/UD_DutyR'], 'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [360, 80, 395, 105]);
-add_line(mil, 'MIL_OutSel/1', 'UD_DutyL/1', 'autorouting', 'on');
-add_line(mil, 'MIL_OutSel/2', 'UD_DutyR/1', 'autorouting', 'on');
+add_block('simulink/Discrete/Unit Delay', [mil '/UD_DutyL1'], 'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [420, 35, 455, 60]);
+add_block('simulink/Discrete/Unit Delay', [mil '/UD_DutyL2'], 'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [340, 35, 375, 60]);
+add_block('simulink/Discrete/Unit Delay', [mil '/UD_DutyR1'], 'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [420, 75, 455, 100]);
+add_block('simulink/Discrete/Unit Delay', [mil '/UD_DutyR2'], 'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [340, 75, 375, 100]);
+add_line(mil, 'MIL_OutSel/1', 'UD_DutyL1/1', 'autorouting', 'on');
+add_line(mil, 'UD_DutyL1/1',  'UD_DutyL2/1', 'autorouting', 'on');
+add_line(mil, 'MIL_OutSel/2', 'UD_DutyR1/1', 'autorouting', 'on');
+add_line(mil, 'UD_DutyR1/1',  'UD_DutyR2/1', 'autorouting', 'on');
 
-add_line(mil, 'UD_DutyL/1',       'Nonlinear_Plant_200Hz/1', 'autorouting', 'on');
-add_line(mil, 'UD_DutyR/1',       'Nonlinear_Plant_200Hz/2', 'autorouting', 'on');
+add_line(mil, 'UD_DutyL2/1',      'Nonlinear_Plant_200Hz/1', 'autorouting', 'on');
+add_line(mil, 'UD_DutyR2/1',      'Nonlinear_Plant_200Hz/2', 'autorouting', 'on');
 add_line(mil, 'Src_DistTorque/1', 'Nonlinear_Plant_200Hz/3', 'autorouting', 'on');
 add_line(mil, 'Src_Theta0/1',     'Nonlinear_Plant_200Hz/4', 'autorouting', 'on');
 add_line(mil, 'Src_ScaleMb/1',    'Nonlinear_Plant_200Hz/5', 'autorouting', 'on');
@@ -658,35 +680,81 @@ function build_ma5_sum(ss, prefix, src_port, x0, y0)
     add_line(ss, [prefix '_Z4/1'],    [sum_blk '/5'], 'autorouting', 'on');
 end
 
+function build_rate_limiter(ss, pfx, u_port, en_port, acc_param, y0)
+    % 离散斜坡限幅器：y[k] = y[k-1] + clamp(u - y[k-1], -acc*P_Ts, +acc*P_Ts)，失能时归零
+    add_block('simulink/Sources/Constant', [ss '/' pfx '_CAcc'], ...
+        'Value', acc_param, 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [100, y0-15, 180, y0+5]);
+    add_block('simulink/Sources/Constant', [ss '/' pfx '_CTs'], ...
+        'Value', 'P_Ts', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [100, y0+15, 160, y0+35]);
+    add_block('simulink/Math Operations/Product', [ss '/' pfx '_StepMax'], ...
+        'OutDataTypeStr', 'single', 'Position', [200, y0-5, 230, y0+25]);
+    add_block('simulink/Math Operations/Unary Minus', [ss '/' pfx '_NegStep'], ...
+        'Position', [250, y0+40, 280, y0+65]);
+
+    add_block('simulink/Math Operations/Add', [ss '/' pfx '_Diff'], ...
+        'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [200, y0+80, 230, y0+115]);
+    add_block('simulink/Discontinuities/Saturation Dynamic', [ss '/' pfx '_SatStep'], ...
+        'OutDataTypeStr', 'single', 'Position', [300, y0+70, 335, y0+110]);
+    add_block('simulink/Math Operations/Add', [ss '/' pfx '_Next'], ...
+        'Inputs', '++', 'OutDataTypeStr', 'single', 'Position', [360, y0+75, 390, y0+115]);
+
+    add_block('simulink/Sources/Constant', [ss '/' pfx '_CZero'], ...
+        'Value', 'single(0)', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [360, y0+125, 405, y0+145]);
+    add_block('simulink/Signal Routing/Switch', [ss '/' pfx '_Out'], ...
+        'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [425, y0+85, 460, y0+125]);
+    add_block('simulink/Discrete/Unit Delay', [ss '/' pfx '_UD'], ...
+        'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [300, y0+145, 335, y0+175]);
+
+    add_line(ss, [pfx '_CAcc/1'],    [pfx '_StepMax/1'], 'autorouting', 'on');
+    add_line(ss, [pfx '_CTs/1'],     [pfx '_StepMax/2'], 'autorouting', 'on');
+    add_line(ss, [pfx '_StepMax/1'], [pfx '_NegStep/1'], 'autorouting', 'on');
+
+    add_line(ss, u_port,             [pfx '_Diff/1'],    'autorouting', 'on');
+    add_line(ss, [pfx '_UD/1'],      [pfx '_Diff/2'],    'autorouting', 'on');
+
+    add_line(ss, [pfx '_StepMax/1'], [pfx '_SatStep/1'], 'autorouting', 'on');
+    add_line(ss, [pfx '_Diff/1'],    [pfx '_SatStep/2'], 'autorouting', 'on');
+    add_line(ss, [pfx '_NegStep/1'], [pfx '_SatStep/3'], 'autorouting', 'on');
+
+    add_line(ss, [pfx '_UD/1'],      [pfx '_Next/1'],    'autorouting', 'on');
+    add_line(ss, [pfx '_SatStep/1'], [pfx '_Next/2'],    'autorouting', 'on');
+
+    add_line(ss, [pfx '_Next/1'],    [pfx '_Out/1'],     'autorouting', 'on');
+    add_line(ss, en_port,            [pfx '_Out/2'],     'autorouting', 'on');
+    add_line(ss, [pfx '_CZero/1'],   [pfx '_Out/3'],     'autorouting', 'on');
+    add_line(ss, [pfx '_Out/1'],     [pfx '_UD/1'],      'autorouting', 'on');
+end
+
 function build_antiwindup_tracker(ss, pfx, pos_port, vel_ref_port, en_port, max_param, y0)
     % 位置参考平滑积分 + 误差限幅 + 同步反扣 x_ref = pos - e_pos + 失能时自动对齐
+    dx0 = 420;
     add_block('simulink/Sources/Constant', [ss '/' pfx '_CTs'], ...
-        'Value', 'P_Ts', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [130, y0+55, 190, 75+y0]);
+        'Value', 'P_Ts', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [dx0+100, y0+55, dx0+160, 75+y0]);
     add_block('simulink/Math Operations/Product', [ss '/' pfx '_ProdV'], ...
-        'OutDataTypeStr', 'single', 'Position', [220, y0+40, 250, 75+y0]);
+        'OutDataTypeStr', 'single', 'Position', [dx0+190, y0+40, dx0+220, 75+y0]);
     add_block('simulink/Math Operations/Add', [ss '/' pfx '_RefPred'], ...
-        'Inputs', '++', 'OutDataTypeStr', 'single', 'Position', [290, y0+35, 320, 75+y0]);
+        'Inputs', '++', 'OutDataTypeStr', 'single', 'Position', [dx0+260, y0+35, dx0+290, 75+y0]);
     add_block('simulink/Math Operations/Add', [ss '/' pfx '_ErrRaw'], ...
-        'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [365, y0+20, 395, 60+y0]);
+        'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [dx0+335, y0+20, dx0+365, 60+y0]);
 
     add_block('simulink/Sources/Constant', [ss '/' pfx '_CMax'], ...
-        'Value', max_param, 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [340, y0-20, 420, y0]);
+        'Value', max_param, 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [dx0+310, y0-20, dx0+390, y0]);
     add_block('simulink/Math Operations/Unary Minus', [ss '/' pfx '_NegMax'], ...
-        'Position', [420, y0+70, 450, y0+95]);
+        'Position', [dx0+390, y0+70, dx0+420, y0+95]);
     add_block('simulink/Discontinuities/Saturation Dynamic', [ss '/' pfx '_SatErr'], ...
-        'OutDataTypeStr', 'single', 'Position', [475, y0+25, 515, 65+y0]);
+        'OutDataTypeStr', 'single', 'Position', [dx0+445, y0+25, dx0+485, 65+y0]);
 
     % 失能时 e_x 输出 0，x_ref 直接对齐 pos
     add_block('simulink/Sources/Constant', [ss '/' pfx '_CZero'], ...
-        'Value', 'single(0)', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [520, y0+85, 570, y0+105]);
+        'Value', 'single(0)', 'OutDataTypeStr', 'single', 'SampleTime', '0.005', 'Position', [dx0+490, y0+85, dx0+540, y0+105]);
     add_block('simulink/Signal Routing/Switch', [ss '/' pfx '_ExOut'], ...
-        'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [600, y0+30, 635, y0+70]);
+        'Criteria', 'u2 ~= 0', 'OutDataTypeStr', 'single', 'Position', [dx0+570, y0+30, dx0+605, y0+70]);
 
     % 反扣: x_ref_next = pos - e_x_out (当失能时 e_x_out=0 => x_ref_next = pos，天然对齐！)
     add_block('simulink/Math Operations/Add', [ss '/' pfx '_BackCalc'], ...
-        'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [680, y0+115, 710, y0+155]);
+        'Inputs', '+-', 'OutDataTypeStr', 'single', 'Position', [dx0+620, y0+115, dx0+650, y0+155]);
     add_block('simulink/Discrete/Unit Delay', [ss '/' pfx '_UDRef'], ...
-        'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [480, y0+125, 515, y0+155]);
+        'InitialCondition', 'single(0)', 'SampleTime', '0.005', 'Position', [dx0+450, y0+125, dx0+485, y0+155]);
 
     add_line(ss, vel_ref_port,       [pfx '_ProdV/1'],    'autorouting', 'on');
     add_line(ss, [pfx '_CTs/1'],     [pfx '_ProdV/2'],    'autorouting', 'on');
